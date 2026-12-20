@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tool Rejoin 1.12.0 (Full) - chạy trong Termux, cần root.
+"""Tool Rejoin 1.15.0 (Full) - chạy trong Termux, cần root.
 
-Chạy: python rejoin.py
+Chạy: python rejoin.py   (python rejoin.py --auto: rejoin ngay, không menu, dùng được khi chạy nền bằng root)
 """
 import fcntl
 import getpass
@@ -33,6 +33,37 @@ import urllib.request
 import zlib
 from urllib.parse import parse_qs, urlparse
 
+# Chạy bằng root (tách khỏi Termux, vd: su -c "python rejoin.py --auto"): dùng thư mục Termux và không gọi su lồng nhau.
+ROOT = os.geteuid() == 0
+TERMUX_HOME = "/data/data/com.termux/files/home"
+TERMUX_BIN = "/data/data/com.termux/files/usr/bin"
+if ROOT:
+    if os.path.isdir(TERMUX_HOME):
+        os.environ["HOME"] = TERMUX_HOME
+    if TERMUX_BIN not in os.environ.get("PATH", "").split(":"):
+        os.environ["PATH"] = os.environ.get("PATH", "/system/bin") + ":" + TERMUX_BIN
+    os.umask(0)          # file mới tạo ai cũng ghi được, để chạy Termux thường sau đó không bị lỗi quyền
+
+
+def su_argv(cmd):
+    """Lệnh chạy với quyền root: đã là root thì chạy thẳng, chưa thì gọi su."""
+    return ["sh", "-c", cmd] if ROOT else ["su", "-c", cmd]
+
+
+def fix_owner():
+    """Chạy bằng root thì file ~/.rejoin.* mới tạo thuộc root: trả về cho chủ thư mục Termux."""
+    if not ROOT:
+        return
+    try:
+        home = os.path.expanduser("~")
+        st = os.stat(home)
+        for name in os.listdir(home):
+            if name.startswith(".rejoin.") or name == "rejoin.out":
+                os.chown(os.path.join(home, name), st.st_uid, st.st_gid)
+    except OSError:
+        pass
+
+
 CONFIG = os.path.expanduser("~/.rejoin.json")
 PKG_VNG = "com.roblox.client.vnggames"
 PKG_GLOBAL = "com.roblox.client"
@@ -46,6 +77,8 @@ CHECK_EVERY = 15    # giây giữa 2 lần kiểm tra
 REJOIN_DELAY = (15, 20)  # giây chờ sau khi bị out rồi mới vào lại
 TERMUX_GRACE = 60   # ở Termux quá lâu thì tính là đã thoát game
 LOAD_WAIT = 60      # giây chờ game tải sau khi mở
+MIN_RESET_MIN = 10  # reset theo thời gian: tối thiểu 10 phút một lần, ngắn hơn là vô ích
+RAM_RESET_COOLDOWN = 300  # reset vì RAM thấp: phải cách lần mở Roblox ít nhất 300 giây, tránh reset liên tục
 
 # Mã lỗi Roblox: 266/277 mất kết nối, 267 bị kick, 268 lỗi bất thường,
 # 278 treo máy 20 phút, 279 không vào được server
@@ -61,6 +94,7 @@ JOIN_PATTERN = re.compile(
 disconnected = threading.Event()
 joined = threading.Event()
 tries = 0
+launched_at = 0.0   # lúc mở Roblox gần nhất (để tính giờ reset giảm RAM)
 last_note = None
 note_queue = queue.Queue()
 note_done = threading.Event()
@@ -103,7 +137,7 @@ def send_note(status, count, ongoing):
         log("Termux:API không chạy -> dùng thông báo root (không có nút).")
         log("Dừng bằng cách gõ q rồi Enter.")
     post = f"cmd notification post -t 'Auto Rejoin Roblox' rejoin {shlex.quote(text)}"
-    run_quiet(["su", "-lp", "2000", "-c", post], capture_output=True)
+    run_quiet(["sh", "-c", post] if ROOT else ["su", "-lp", "2000", "-c", post], capture_output=True)
 
 
 def note_worker():
@@ -149,6 +183,8 @@ roblox_pids = set()
 
 
 def run_quiet(cmd, **kw):
+    if ROOT and isinstance(cmd, list) and cmd[:2] == ["su", "-c"]:
+        cmd = su_argv(cmd[2])
     kw.setdefault("stdin", subprocess.DEVNULL)
     kw.setdefault("capture_output", True)
     return subprocess.run(cmd, **kw)
@@ -159,7 +195,7 @@ def su(cmd):
     return r.stdout.strip()
 
 
-VERSION = "1.12.0"
+VERSION = "1.15.0"
 RUN_LOG = os.path.expanduser("~/.rejoin.run.log")   # log lần chạy hiện tại
 ALIVE = os.path.expanduser("~/.rejoin.alive")       # có file này lúc mở tool = lần trước tắt đột ngột
 recent_log = collections.deque(maxlen=30)
@@ -200,7 +236,7 @@ def build_link(text):
 def watch_logcat():
     """Đọc logcat để phát hiện bị kick / mất kết nối khi app vẫn đang mở."""
     proc = subprocess.Popen(
-        ["su", "-c", "logcat -v brief -T 1"], stdin=subprocess.DEVNULL,
+        su_argv("logcat -v brief -T 1"), stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, text=True, errors="ignore",
     )
     for line in proc.stdout:
@@ -502,7 +538,7 @@ def login_app(pkg, cookie):
 
 
 def join(cfg):
-    global roblox_pids, termux_since
+    global roblox_pids, termux_since, launched_at
     termux_since = None
     notify("⏳ Đang mở Roblox...")
     su(f"am force-stop {cfg['pkg']}")
@@ -515,6 +551,7 @@ def join(cfg):
         capture_output=True, text=True, errors="ignore")
     if "Error" in r.stdout + r.stderr:
         log("Lỗi mở game: " + (r.stderr or r.stdout).strip()[:200])
+    launched_at = time.time()
     start = time.time()
     while time.time() - start < LOAD_WAIT:
         sleep(3)
@@ -522,6 +559,131 @@ def join(cfg):
         if joined.is_set() or disconnected.is_set():
             return
         notify("🔄 Đang vào game...")
+
+
+def reset_conf(cfg):
+    """(số phút, số MB) đã đặt cho việc reset Roblox giảm RAM; 0 = không đặt. Giá trị lạ coi như không đặt."""
+    out = []
+    for key in ("reset_min", "reset_ram"):
+        v = cfg.get(key, 0)
+        out.append(v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0)
+    return out[0], out[1]
+
+
+def reset_enabled(cfg):
+    """Công tắc bật/tắt. Chưa từng bấm công tắc (cài đặt từ bản 1.13) thì coi là bật nếu đã đặt giá trị."""
+    v = cfg.get("reset_on")
+    return v if isinstance(v, bool) else any(reset_conf(cfg))
+
+
+def reset_text(cfg):
+    if not reset_enabled(cfg):
+        return "Tắt"
+    minutes, ram = reset_conf(cfg)
+    parts = ([f"mỗi {minutes} phút"] if minutes else []) + ([f"RAM trống < {ram} MB"] if ram else [])
+    return "Bật: " + " | ".join(parts) if parts else "Bật (chưa đặt giá trị)"
+
+
+def maintenance_reason(cfg):
+    """Đến lúc reset Roblox để giảm RAM (theo thời gian, hoặc RAM trống quá thấp)? Trả về lý do hoặc None.
+    Công tắc tắt thì không bao giờ reset."""
+    if not reset_enabled(cfg):
+        return None
+    minutes, ram = reset_conf(cfg)
+    age = time.time() - launched_at
+    if minutes and age >= minutes * 60:
+        return f"Roblox đã chạy {minutes} phút, reset để giảm RAM"
+    if ram and age >= RAM_RESET_COOLDOWN:
+        free = mem_available_mb()
+        if free is not None and free < ram:
+            return f"RAM trống chỉ còn {free} MB (dưới {ram} MB), reset Roblox để giảm RAM"
+    return None
+
+
+def ask_int(prompt, lo, hi, current):
+    """Hỏi một số trong [lo, hi] hoặc 0 (bỏ). Enter = giữ giá trị hiện tại. Trả về None nếu hủy."""
+    while True:
+        try:
+            raw = input(prompt).strip()
+        except (KeyboardInterrupt, EOFError):
+            print()
+            return None
+        if not raw:
+            return current
+        if raw.isdigit() and (int(raw) == 0 or lo <= int(raw) <= hi):
+            return int(raw)
+        print(f"Nhập 0 (bỏ) hoặc số từ {lo} đến {hi}.")
+
+
+def ask_reset_minutes(current):
+    return ask_int(f"Reset mỗi bao nhiêu phút? ({MIN_RESET_MIN}-1440, 0 = không dùng, Enter = giữ {current}): ",
+                   MIN_RESET_MIN, 1440, current)
+
+
+def ask_reset_ram(current, free):
+    ram = ask_int(f"Reset khi RAM trống dưới bao nhiêu MB? (200-4000, 0 = không dùng, Enter = giữ {current}): ",
+                  200, 4000, current)
+    if ram and free is not None and ram >= free:
+        print(f"{Y}Ngưỡng {ram} MB cao hơn RAM trống bây giờ ({free} MB): nếu RAM vẫn thấp như vậy,")
+        print(f"tool sẽ reset Roblox cứ mỗi {RAM_RESET_COOLDOWN // 60} phút.{X}")
+        if input("Vẫn dùng ngưỡng này? (y/N): ").strip().lower() not in ("y", "yes", "có", "co"):
+            return None
+    return ram
+
+
+def setup_reset():
+    """Mục 13: bật/tắt và đặt giá trị cho việc reset Roblox giảm RAM (tool đóng Roblox rồi vào lại)."""
+    try:
+        while True:
+            s = load_settings()
+            minutes, ram = reset_conf(s)
+            on = reset_enabled(s)
+            free = mem_available_mb()
+            print(CLEAR, end="")
+            print(f"{C}{B}🧹 Reset Roblox giảm RAM{X}   Trạng thái: "
+                  + (f"{G}{B}BẬT{X}" if on else f"{Y}{B}TẮT{X}"))
+            print("Tool đóng Roblox rồi vào lại (không tính là lỗi, không tăng số lần thử).\n")
+            print(f"  {C}1){X} {Y}{'Tắt' if on else 'Bật'}{X}")
+            print(f"  {C}2){X} {Y}Theo thời gian:{X} {f'mỗi {minutes} phút' if minutes else 'không dùng'}")
+            print(f"  {C}3){X} {Y}Khi RAM thấp:{X} {f'trống dưới {ram} MB' if ram else 'không dùng'}")
+            if free is not None:
+                print(f"\nRAM trống bây giờ: {free} MB (lúc đang mở Roblox số này thấp hơn)")
+            choice = input("\nChọn [1-3], Enter = về menu: ").strip()
+            if not choice:
+                return
+            if choice == "1":
+                if on:
+                    save_settings(reset_on=False)
+                    print("Đã tắt.")
+                else:
+                    if not (minutes or ram):
+                        print("Chưa đặt gì. Đặt thời gian và/hoặc ngưỡng RAM trước (Enter = bỏ qua):")
+                        minutes = ask_reset_minutes(0)
+                        if minutes is None:
+                            continue
+                        ram = ask_reset_ram(0, free)
+                        if ram is None:
+                            ram = 0
+                    if not (minutes or ram):
+                        print("Không đặt gì nên chưa bật được.")
+                    else:
+                        save_settings(reset_on=True, reset_min=minutes, reset_ram=ram)
+                        print("Đã bật: " + reset_text(load_settings()))
+            elif choice == "2":
+                value = ask_reset_minutes(minutes)
+                if value is not None:
+                    save_settings(reset_min=value)
+                    print("Đã lưu." + ("" if on else " (Đang TẮT: bật ở mục 1 thì mới chạy.)"))
+            elif choice == "3":
+                value = ask_reset_ram(ram, free)
+                if value is not None:
+                    save_settings(reset_ram=value)
+                    print("Đã lưu." + ("" if on else " (Đang TẮT: bật ở mục 1 thì mới chạy.)"))
+            else:
+                print("Chọn 1, 2 hoặc 3.")
+            time.sleep(1.5)
+    except (KeyboardInterrupt, EOFError):
+        print("\nĐã hủy.")
 
 
 def run(cfg):
@@ -534,13 +696,15 @@ def run(cfg):
     came_back = False
     while True:
         roblox_pids = get_pids(cfg["pkg"])
-        reason = None
+        reason, maintenance = None, False
         if force_rejoin.is_set():
             reason = "Lệnh !rejoin từ Discord"
         elif not roblox_pids:
             reason = "Roblox đã thoát / bị văng"
         elif disconnected.is_set():
             reason = "Bị kick hoặc mất kết nối"
+        elif (due := maintenance_reason(cfg)):
+            reason, maintenance = due, True      # reset chủ động để giảm RAM, không phải lỗi
         else:
             # Hướng 1: game còn trên màn hình không, có bảng lỗi không
             state, detail = check_screen(cfg["pkg"])
@@ -565,12 +729,13 @@ def run(cfg):
         if reason:
             manual = force_rejoin.is_set()
             force_rejoin.clear()
-            tell(f"⚠️ {reason}")
+            icon = "🧹" if maintenance else "⚠️"
+            tell(f"{icon} {reason}")
             su(f"am force-stop {cfg['pkg']}")  # thoát hẳn game ngay
             log("Đã tắt Roblox.")
-            left = 0 if manual else random.randint(*REJOIN_DELAY)
+            left = 0 if manual else (3 if maintenance else random.randint(*REJOIN_DELAY))
             while left > 0:
-                notify(f"⚠️ {reason}. Vào lại sau {left}s")
+                notify(f"{icon} {reason}. Vào lại sau {left}s")
                 step = min(5, left)
                 sleep(step)
                 left -= step
@@ -578,7 +743,8 @@ def run(cfg):
                                  capture_output=True).returncode != 0:
                 notify("📵 Chưa có mạng, đang chờ...")
                 sleep(10)
-            tries += 1
+            if not maintenance:
+                tries += 1
             join(cfg)
             force_rejoin.clear()
             came_back = True
@@ -645,7 +811,8 @@ def show_menu():
              ("5", "📜", "Nhập Script"), ("6", "❌", "Exit")]
     items += [("7", "🤖", "Bot Discord"), ("8", "📷", "Chụp Test / Phút báo cáo"),
               ("9", "📦", "Cài APK trong Download"), ("10", "📨", "Gửi tin lên Discord"),
-              ("11", "🔑", "Mã cài đặt (lưu / dán)"), ("12", "🪝", "Webhook gửi log")]
+              ("11", "🔑", "Mã cài đặt (lưu / dán)"), ("12", "🪝", "Webhook gửi log"),
+              ("13", "🧹", "Reset Roblox giảm RAM")]
     for number, icon, text in items:
         print(f"  {C}{number}){X} {icon} {Y}{text}{X}")
     print(f"  {C}u){X} 🔄 {Y}Thoát để cập nhật{X}")
@@ -657,6 +824,7 @@ def show_menu():
     every = f"Đã cài, báo cáo {'mỗi %d phút' % conf.get('minutes', 10) if conf.get('minutes', 10) else 'tắt'}" if conf else "Chưa cài"
     print(f" Discord: {G}{every}{X}")
     print(f" Webhook: {G}{'Đã cài' if load_webhook() else 'Chưa cài'}{X}")
+    print(f" Reset  : {G}{reset_text(s)}{X}")
     if conf:
         print(f" Gõ {G}!batdau{X} trong Discord để chạy từ xa")
     print(line)
@@ -1449,6 +1617,10 @@ def collect_setup():
     hook = load_webhook()
     if hook:
         data["webhook"] = hook
+    current = load_settings()
+    minutes, ram = reset_conf(current)
+    if minutes or ram:
+        data["reset_min"], data["reset_ram"], data["reset_on"] = minutes, ram, reset_enabled(current)
     return data
 
 
@@ -1488,6 +1660,17 @@ def validate_setup(data):
         if not isinstance(hook, str) or not SAFE_WEBHOOK.fullmatch(hook):
             raise ValueError("Webhook trong mã không hợp lệ")
         clean["webhook"] = hook
+    for key, lo, hi in (("reset_min", MIN_RESET_MIN, 1440), ("reset_ram", 200, 4000)):
+        v = data.get(key)
+        if v is not None:
+            if not isinstance(v, int) or isinstance(v, bool) or not (v == 0 or lo <= v <= hi):
+                raise ValueError("Cài đặt reset Roblox trong mã không hợp lệ")
+            clean[key] = v
+    on = data.get("reset_on")
+    if on is not None:
+        if not isinstance(on, bool):
+            raise ValueError("Cài đặt reset Roblox trong mã không hợp lệ")
+        clean["reset_on"] = on
     return clean
 
 
@@ -1499,7 +1682,8 @@ def describe_setup(data):
             "Cookie: " + ("có" if data.get("cookie") else "không có"),
             "Discord: " + (f"có (báo cáo {'mỗi %d phút' % discord.get('minutes', 10) if discord.get('minutes', 10) else 'tắt'})"
                            if discord else "không có"),
-            "Webhook gửi log: " + ("có" if data.get("webhook") else "không có")]
+            "Webhook gửi log: " + ("có" if data.get("webhook") else "không có"),
+            "Reset Roblox giảm RAM: " + reset_text(data)]
 
 
 def apply_setup(clean):
@@ -1511,6 +1695,9 @@ def apply_setup(clean):
         save_discord(clean["discord"])
     if "webhook" in clean:
         save_webhook(clean["webhook"])
+    resets = {k: clean[k] for k in ("reset_on", "reset_min", "reset_ram") if k in clean}
+    if resets:
+        save_settings(**resets)
 
 
 def copy_clipboard(text):
@@ -2204,21 +2391,33 @@ def main():
         sys.exit("Tool đang chạy rồi. Dừng bằng: python rejoin.py --stop")
     if "uid=0" not in su("id"):
         sys.exit("Không có quyền root. Hãy cấp root cho Termux.")
-    offer_import_setup()
+    if "--auto" not in sys.argv:
+        offer_import_setup()
     threading.Thread(target=note_worker, daemon=True).start()
     actions = {"1": start, "2": choose_pkg, "3": choose_place, "4": set_cookie, "5": save_script,
                "7": setup_discord, "8": cam_menu, "9": install_apk, "10": send_discord,
-               "11": setup_code_menu, "12": setup_webhook}
+               "11": setup_code_menu, "12": setup_webhook, "13": setup_reset}
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, on_signal)
+    auto = "--auto" in sys.argv          # chạy rejoin ngay, không menu; dừng bằng: python rejoin.py --stop
+    if auto:
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)     # đóng cửa sổ Termux không làm tool tắt theo
     start_bot()
     report_unclean_exit()
     start_session()
+    fix_owner()
     updated, reason, trace = False, "Bạn chọn thoát (mục 6)", ""
+    auto_ran = False
     try:
         while True:
-            show_menu()
-            choice = ask_menu(f"{Y}{B}Chọn số [1-12, u]:{X}").strip().lower()
+            if auto:
+                if auto_ran:
+                    reason = "Chế độ --auto: rejoin đã dừng"
+                    break
+                auto_ran, choice = True, "1"
+            else:
+                show_menu()
+                choice = ask_menu(f"{Y}{B}Chọn số [1-13, u]:{X}").strip().lower()
             if choice == "6":
                 break
             if choice in ("u", "eu"):
@@ -2260,6 +2459,7 @@ def main():
         stop_bot(quiet=True)
         exit_report(reason, trace)
         end_session()
+        fix_owner()
         run_quiet("termux-wake-unlock", shell=True)
     if updated:
         print(CLEAR + "Đã xóa bản cũ. Tải rejoin.py mới về Download rồi dán lệnh cài để chạy.")

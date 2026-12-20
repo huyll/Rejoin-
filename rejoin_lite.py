@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Tool Rejoin 1.12.0 (Lite) - chạy trong Termux, cần root.
+"""Tool Rejoin 1.15.0 (Lite) - chạy trong Termux, cần root.
 
 Chỉ giữ chức năng cốt lõi (mục 1-5), mục 7 (webhook gửi log khi tool văng) và dán mã cài đặt lúc mở tool.
-Chạy: python rejoin_lite.py
+Chạy: python rejoin_lite.py   (python rejoin_lite.py --auto: rejoin ngay, không menu, dùng được khi chạy nền bằng root)
 """
 import base64
 import collections
@@ -34,6 +34,37 @@ import urllib.request
 import zlib
 from urllib.parse import parse_qs
 from urllib.parse import urlparse
+
+# Chạy bằng root (tách khỏi Termux, vd: su -c "python rejoin.py --auto"): dùng thư mục Termux và không gọi su lồng nhau.
+ROOT = os.geteuid() == 0
+TERMUX_HOME = "/data/data/com.termux/files/home"
+TERMUX_BIN = "/data/data/com.termux/files/usr/bin"
+if ROOT:
+    if os.path.isdir(TERMUX_HOME):
+        os.environ["HOME"] = TERMUX_HOME
+    if TERMUX_BIN not in os.environ.get("PATH", "").split(":"):
+        os.environ["PATH"] = os.environ.get("PATH", "/system/bin") + ":" + TERMUX_BIN
+    os.umask(0)          # file mới tạo ai cũng ghi được, để chạy Termux thường sau đó không bị lỗi quyền
+
+
+def su_argv(cmd):
+    """Lệnh chạy với quyền root: đã là root thì chạy thẳng, chưa thì gọi su."""
+    return ["sh", "-c", cmd] if ROOT else ["su", "-c", cmd]
+
+
+def fix_owner():
+    """Chạy bằng root thì file ~/.rejoin.* mới tạo thuộc root: trả về cho chủ thư mục Termux."""
+    if not ROOT:
+        return
+    try:
+        home = os.path.expanduser("~")
+        st = os.stat(home)
+        for name in os.listdir(home):
+            if name.startswith(".rejoin.") or name == "rejoin.out":
+                os.chown(os.path.join(home, name), st.st_uid, st.st_gid)
+    except OSError:
+        pass
+
 
 CONFIG = os.path.expanduser("~/.rejoin.json")
 
@@ -141,7 +172,7 @@ def send_note(status, count, ongoing):
         log("Termux:API không chạy -> dùng thông báo root (không có nút).")
         log("Dừng bằng cách gõ q rồi Enter.")
     post = f"cmd notification post -t 'Auto Rejoin Roblox' rejoin {shlex.quote(text)}"
-    run_quiet(["su", "-lp", "2000", "-c", post], capture_output=True)
+    run_quiet(["sh", "-c", post] if ROOT else ["su", "-lp", "2000", "-c", post], capture_output=True)
 
 
 def note_worker():
@@ -183,6 +214,8 @@ roblox_pids = set()
 
 
 def run_quiet(cmd, **kw):
+    if ROOT and isinstance(cmd, list) and cmd[:2] == ["su", "-c"]:
+        cmd = su_argv(cmd[2])
     kw.setdefault("stdin", subprocess.DEVNULL)
     kw.setdefault("capture_output", True)
     return subprocess.run(cmd, **kw)
@@ -193,7 +226,7 @@ def su(cmd):
     return r.stdout.strip()
 
 
-VERSION = "1.12.0"
+VERSION = "1.15.0"
 RUN_LOG = os.path.expanduser("~/.rejoin.run.log")   # log lần chạy hiện tại
 ALIVE = os.path.expanduser("~/.rejoin.alive")       # có file này lúc mở tool = lần trước tắt đột ngột
 recent_log = collections.deque(maxlen=30)
@@ -231,7 +264,7 @@ def build_link(text):
 def watch_logcat():
     """Đọc logcat để phát hiện bị kick / mất kết nối khi app vẫn đang mở."""
     proc = subprocess.Popen(
-        ["su", "-c", "logcat -v brief -T 1"], stdin=subprocess.DEVNULL,
+        su_argv("logcat -v brief -T 1"), stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, text=True, errors="ignore",
     )
     for line in proc.stdout:
@@ -1264,19 +1297,31 @@ def main():
         sys.exit("Tool đang chạy rồi. Dừng bằng: python rejoin_lite.py --stop")
     if "uid=0" not in su("id"):
         sys.exit("Không có quyền root. Hãy cấp root cho Termux.")
-    offer_import_setup()
+    if "--auto" not in sys.argv:
+        offer_import_setup()
     threading.Thread(target=note_worker, daemon=True).start()
     actions = {"1": start, "2": choose_pkg, "3": choose_place, "4": set_cookie, "5": save_script,
                "7": setup_webhook}
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, on_signal)
+    auto = "--auto" in sys.argv          # chạy rejoin ngay, không menu; dừng bằng: python rejoin.py --stop
+    if auto:
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)     # đóng cửa sổ Termux không làm tool tắt theo
     report_unclean_exit()
     start_session()
+    fix_owner()
     reason, trace = "Bạn chọn thoát (mục 6)", ""
+    auto_ran = False
     try:
         while True:
-            show_menu()
-            choice = input(f"{Y}{B}Chọn số [1-7]: {X}").strip()
+            if auto:
+                if auto_ran:
+                    reason = "Chế độ --auto: rejoin đã dừng"
+                    break
+                auto_ran, choice = True, "1"
+            else:
+                show_menu()
+                choice = input(f"{Y}{B}Chọn số [1-7]: {X}").strip()
             if choice == "6":
                 break
             if choice in actions:
@@ -1305,6 +1350,7 @@ def main():
         log(f"Thoát tool: {reason}")
         exit_report(reason, trace)
         end_session()
+        fix_owner()
         run_quiet("termux-wake-unlock", shell=True)
     print(CLEAR + "Tạm biệt!")
 
