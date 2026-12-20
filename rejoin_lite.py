@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Tool Rejoin 1.10.1 (Lite) - chạy trong Termux, cần root.
+"""Tool Rejoin 1.12.0 (Lite) - chạy trong Termux, cần root.
 
-Chỉ giữ chức năng cốt lõi (mục 1-5). Chạy: python rejoin_lite.py
+Chỉ giữ chức năng cốt lõi (mục 1-5), mục 7 (webhook gửi log khi tool văng) và dán mã cài đặt lúc mở tool.
+Chạy: python rejoin_lite.py
 """
+import base64
+import collections
 import fcntl
 import getpass
+import hashlib
+import hmac
+import http.client
 import json
 import os
 import queue
@@ -13,6 +19,7 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import sqlite3
 import struct
 import subprocess
@@ -24,6 +31,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+import zlib
 from urllib.parse import parse_qs
 from urllib.parse import urlparse
 
@@ -185,11 +193,21 @@ def su(cmd):
     return r.stdout.strip()
 
 
-VERSION = "1.10.1"
+VERSION = "1.12.0"
+RUN_LOG = os.path.expanduser("~/.rejoin.run.log")   # log lần chạy hiện tại
+ALIVE = os.path.expanduser("~/.rejoin.alive")       # có file này lúc mở tool = lần trước tắt đột ngột
+recent_log = collections.deque(maxlen=30)
 
 
 def log(msg):
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    print(line, flush=True)
+    recent_log.append(line)
+    try:
+        with open(RUN_LOG, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
 
 
 def get_pids(pkg):
@@ -644,13 +662,14 @@ def show_menu():
     print(f"\n{M}{B}Version : {VERSION} (Lite){X}\n{line}")
     items = [("1", "🚀", "Start Rejoin"), ("2", "🎮", "Chọn VNG / Quốc tế"),
              ("3", "📍", "Chọn Place"), ("4", "🍪", "Nhập Cookie"),
-             ("5", "📜", "Nhập Script"), ("6", "❌", "Exit")]
+             ("5", "📜", "Nhập Script"), ("6", "❌", "Exit"), ("7", "🪝", "Webhook gửi log")]
     for number, icon, text in items:
         print(f"  {C}{number}){X} {icon} {Y}{text}{X}")
     print(line)
     print(f" Bản    : {G}{'VNG' if s['pkg'] == PKG_VNG else 'Quốc tế'}{X}")
     print(f" Place  : {G}{place}{X}")
     print(f" Cookie : {G}{'Đã lưu' if os.path.exists(COOKIE_FILE) else 'Chưa có'}{X}")
+    print(f" Webhook: {G}{'Đã cài' if load_webhook() else 'Chưa cài'}{X}")
     print(line)
 
 
@@ -754,6 +773,417 @@ def save_script():
         print("Lưu thất bại, file chưa đủ nội dung.")
 
 
+# ---- Webhook Discord: gửi log khi tool bị văng/thoát ----
+WEBHOOK_FILE = os.path.expanduser("~/.rejoin.webhook")
+PENDING = os.path.expanduser("~/.rejoin.pending")   # báo cáo chưa gửi được (mất mạng...), gửi lại lần sau
+SAFE_WEBHOOK = re.compile(
+    r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/webhooks/\d{15,25}/[\w\-]{20,150}")
+
+
+def load_webhook():
+    try:
+        with open(WEBHOOK_FILE) as f:
+            url = json.load(f).get("url")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return url if isinstance(url, str) and SAFE_WEBHOOK.fullmatch(url) else None
+
+
+def save_webhook(url):
+    with os.fdopen(os.open(WEBHOOK_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump({"url": url}, f)
+
+
+def split_text(text, size=1800):
+    """Cắt tin dài thành nhiều tin dưới giới hạn của Discord, ưu tiên cắt ở chỗ xuống dòng."""
+    parts = []
+    while text:
+        if len(text) <= size:
+            parts.append(text)
+            break
+        cut = text.rfind("\n", 0, size)
+        cut = cut if cut > size // 2 else size
+        parts.append(text[:cut])
+        text = text[cut:].lstrip("\n")
+    return parts
+
+
+def webhook_post(url, text):
+    body = json.dumps({"content": text[:2000], "allowed_mentions": {"parse": []}}).encode()
+    req = urllib.request.Request(url, data=body, headers={
+        "Content-Type": "application/json",
+        "User-Agent": "DiscordBot (https://localhost, 1.2.0)"})
+    for _ in range(3):
+        try:
+            urllib.request.urlopen(req, timeout=15).close()
+            return
+        except urllib.error.HTTPError as e:
+            if e.code != 429:
+                raise
+            try:
+                wait = float(e.headers.get("Retry-After", 2))
+            except (TypeError, ValueError):
+                wait = 2.0
+            time.sleep(min(wait, 10))
+    raise OSError("Discord đang giới hạn tốc độ gửi (429)")
+
+
+def webhook_send(text, url=None):
+    """Gửi lên webhook, tự cắt thành nhiều tin dưới 2000 ký tự (giữ khối code luôn đóng đủ).
+    Lỗi thì ném ra để nơi gọi tự xử lý."""
+    url = url or load_webhook()
+    if not url:
+        raise ValueError("Chưa cài webhook")
+    carry = ""
+    for part in split_text(text, 1800):
+        part, carry = carry + part, ""
+        if part.count("`" * 3) % 2:
+            part += "\n" + "`" * 3
+            carry = "`" * 3 + "\n"
+        webhook_post(url, part)
+
+
+def webhook_error(e):
+    code = getattr(e, "code", None)
+    return {401: "Webhook sai", 404: "Webhook không còn tồn tại (đã bị xóa?)"}.get(code, f"{type(e).__name__}: {e}")
+
+
+def setup_webhook():
+    """Mục 7: nhập URL webhook để nhận log khi tool bị văng."""
+    print("Webhook gửi log về Discord khi tool bị văng hoặc thoát.")
+    print("Tạo: Discord > Cài đặt kênh > Tích hợp > Webhook > Webhook mới > Sao chép URL.")
+    print("KHÔNG gửi URL cho ai. Chữ dán vào sẽ không hiện.")
+    if load_webhook():
+        print(f"Đang dùng: {G}đã cài{X}. Gõ xoa để xóa webhook.")
+    try:
+        url = getpass.getpass("URL webhook (Enter = hủy): ").strip()
+    except KeyboardInterrupt:
+        print("\nĐã hủy.")
+        return
+    if not url:
+        return
+    if url.lower() == "xoa":
+        try:
+            os.remove(WEBHOOK_FILE)
+        except OSError:
+            pass
+        print("Đã xóa webhook.")
+        return
+    if not SAFE_WEBHOOK.fullmatch(url):
+        print("URL không đúng dạng https://discord.com/api/webhooks/<số>/<mã>, chưa lưu.")
+        return
+    try:
+        webhook_send(f"✅ Webhook đã kết nối với Tool Rejoin (bản {VERSION} Lite).", url)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        print("Gửi thử thất bại, chưa lưu:", webhook_error(e))
+        return
+    save_webhook(url)
+    print("Đã lưu và gửi tin thử vào kênh.")
+
+
+def last_lines(path, n=15):
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            return [l.rstrip("\n") for l in f.readlines()[-n:]]
+    except OSError:
+        return []
+
+
+def code_block(lines, limit):
+    """Ghép các dòng log thành khối code, giữ phần cuối nếu dài quá giới hạn của Discord."""
+    text = "\n".join(lines).replace("`" * 3, "'" * 3)
+    if len(text) > limit:
+        text = "…" + text[-limit:]
+    return "`" * 3 + "\n" + text + "\n" + "`" * 3 if text.strip() else "(không có log)"
+
+
+def load_pending():
+    try:
+        with open(PENDING, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_pending(items):
+    items = items[-20:]          # chỉ giữ 20 báo cáo mới nhất, khỏi phình file khi chưa cài webhook
+    try:
+        if items:
+            with open(PENDING, "w", encoding="utf-8") as f:
+                json.dump(items, f)
+        elif os.path.exists(PENDING):
+            os.remove(PENDING)
+    except OSError:
+        pass
+
+
+def flush_pending():
+    """Gửi các báo cáo còn tồn. Gửi lỗi (mất mạng...) thì giữ lại, lần mở sau gửi tiếp."""
+    items = load_pending()
+    while items and load_webhook():
+        try:
+            webhook_send(items[0])
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            log("Chưa gửi được báo cáo qua webhook (sẽ gửi lại lần sau): " + webhook_error(e))
+            return
+        items.pop(0)
+        save_pending(items)
+
+
+def device_line():
+    return f"📱 Máy: {su('getprop ro.product.model') or 'không rõ'}  |  Bản {VERSION} (Lite)"
+
+
+def exit_report(reason, trace=""):
+    """Gửi lý do thoát và log gần nhất qua webhook. Không bao giờ làm hỏng việc thoát;
+    gửi lỗi (mất mạng...) thì để dành, lần mở sau gửi lại."""
+    if not load_webhook():
+        return
+    parts = ["\n".join(["**🔴 Tool đã thoát**", f"❓ Lý do: {reason}",
+                        f"📅 {time.strftime('%d/%m/%Y')}  🕒 {time.strftime('%H:%M:%S')}",
+                        device_line()])]
+    if trace:
+        parts.append("**Lỗi:**\n" + code_block(trace.strip().splitlines()[-10:], 450))
+    parts.append("**Log gần nhất:**\n" + code_block(list(recent_log)[-15:], 700))
+    text = "\n".join(parts)
+    try:
+        webhook_send(text)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        print("Không gửi được báo cáo thoát qua webhook:", webhook_error(e))
+        save_pending(load_pending() + [text])
+
+
+def crash_report(trace):
+    """Lỗi trong một mục menu: gửi traceback qua webhook ở nền (nếu đã cài)."""
+    if not load_webhook():
+        return
+
+    def work():
+        text = "\n".join([
+            "**⚠️ Lỗi trong tool (đã về menu)**",
+            f"📅 {time.strftime('%d/%m/%Y')}  🕒 {time.strftime('%H:%M:%S')}",
+            device_line(),
+            "**Lỗi:**\n" + code_block(trace.strip().splitlines()[-12:], 700),
+            "**Log gần nhất:**\n" + code_block(list(recent_log)[-15:], 700)])
+        try:
+            webhook_send(text)
+        except (OSError, ValueError, http.client.HTTPException):
+            save_pending(load_pending() + [text])
+    threading.Thread(target=work, daemon=True).start()
+
+
+def read_alive():
+    """Giờ mở của lần chạy trước nếu nó tắt đột ngột (còn file đánh dấu), ngược lại None."""
+    try:
+        with open(ALIVE, encoding="utf-8") as f:
+            raw = f.read().strip()
+    except OSError:
+        return None
+    try:
+        info = json.loads(raw)
+        return (info.get("start") if isinstance(info, dict) else raw) or "không rõ"
+    except ValueError:
+        return raw or "không rõ"
+
+
+def report_unclean_exit():
+    """Lần trước bị tắt đột ngột (Android giết Termux, hết pin...) nên không kịp báo: gửi log còn lại."""
+    start = read_alive()
+    items = load_pending()
+    if start is not None:
+        items.append("\n".join([
+            "**⚠️ Lần chạy trước bị tắt đột ngột**, không kịp báo lý do.",
+            f"🕒 Mở lúc: {start}",
+            "Nghi vấn: Android giết Termux chạy nền (thiếu RAM...), máy hết pin, hoặc bạn vuốt đóng app.",
+            "**Log lúc đó:**\n" + code_block(last_lines(RUN_LOG), 650)]))
+        save_pending(items)
+    if items:
+        threading.Thread(target=flush_pending, daemon=True).start()
+
+
+def start_session():
+    """Đánh dấu tool đang chạy; xóa log cũ nếu quá lớn."""
+    try:
+        if os.path.getsize(RUN_LOG) > 200_000:
+            os.remove(RUN_LOG)
+    except OSError:
+        pass
+    try:
+        with open(ALIVE, "w", encoding="utf-8") as f:
+            f.write(time.strftime("%d/%m %H:%M:%S"))
+    except OSError:
+        pass
+
+
+def end_session():
+    """Thoát bình thường: xóa file đánh dấu."""
+    try:
+        os.remove(ALIVE)
+    except OSError:
+        pass
+
+
+# ---- Dán mã cài đặt (mã tạo ở mục 11 của bản full; lite chỉ dán, không tạo mã) ----
+SETUP_PREFIX = "RJ1-"
+KDF_ROUNDS = 200_000
+SAFE_LINK = re.compile(r"[A-Za-z0-9:/?=&.\-_%~+]{1,500}")
+SAFE_COOKIE = re.compile(r"[\x21-\x7e]{20,4000}")
+
+
+class BadPassword(ValueError):
+    pass
+
+
+def keystream(key, length):
+    out, counter = bytearray(), 0
+    while len(out) < length:
+        out += hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha256).digest()
+        counter += 1
+    return bytes(out[:length])
+
+
+def unseal_setup(code, password):
+    """Giải mã bằng mật khẩu: PBKDF2 tạo khóa, dòng khóa từ HMAC-SHA256, thẻ HMAC để biết
+    sai mật khẩu hoặc mã bị sửa. Chỉ dùng thư viện chuẩn vì Termux không có sẵn thư viện mã hóa."""
+    code = "".join(code.split())
+    if not code.startswith(SETUP_PREFIX):
+        raise ValueError("Đây không phải mã của tool (phải bắt đầu bằng RJ1-)")
+    part = code[len(SETUP_PREFIX):]
+    try:
+        raw = base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+    except ValueError:
+        raise ValueError("Mã bị sai ký tự, hãy copy lại cho đủ")
+    if len(raw) < 49:
+        raise ValueError("Mã quá ngắn, có thể thiếu ký tự khi copy")
+    salt, tag, body = raw[:16], raw[16:48], raw[48:]
+    key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, KDF_ROUNDS, 64)
+    if not hmac.compare_digest(tag, hmac.new(key[32:], b"RJ1" + salt + body, hashlib.sha256).digest()):
+        raise BadPassword("Sai mật khẩu, hoặc mã bị thiếu/sai ký tự")
+    plain = bytes(a ^ b for a, b in zip(body, keystream(key[:32], len(body))))
+    try:
+        d = zlib.decompressobj()
+        text = d.decompress(plain, 100_000)
+        if d.unconsumed_tail:
+            raise ValueError
+        return json.loads(text.decode("utf-8"))
+    except (zlib.error, UnicodeError, ValueError):
+        raise ValueError("Dữ liệu trong mã bị hỏng")
+
+
+def validate_setup(data):
+    """Kiểm tra chặt dữ liệu trong mã trước khi dùng. Link và cookie đi vào lệnh shell/HTTP nên chỉ nhận
+    ký tự an toàn, để mã từ người khác không chèn được lệnh. Phần Discord bot của bản full bị bỏ qua."""
+    if not isinstance(data, dict) or data.get("v") != 1:
+        raise ValueError("Mã thuộc phiên bản khác, không dùng được")
+    pkg, link = data.get("pkg"), data.get("link")
+    if pkg not in (PKG_VNG, PKG_GLOBAL):
+        raise ValueError("Bản Roblox trong mã không hợp lệ")
+    if not isinstance(link, str) or not SAFE_LINK.fullmatch(link):
+        raise ValueError("Link game trong mã không an toàn")
+    clean = {"pkg": pkg, "link": link, "has_bot": data.get("discord") is not None}
+    if data.get("cookie") is not None:
+        if not isinstance(data["cookie"], str) or not SAFE_COOKIE.fullmatch(data["cookie"]):
+            raise ValueError("Cookie trong mã không hợp lệ")
+        clean["cookie"] = data["cookie"]
+    hook = data.get("webhook")
+    if hook is not None:
+        if not isinstance(hook, str) or not SAFE_WEBHOOK.fullmatch(hook):
+            raise ValueError("Webhook trong mã không hợp lệ")
+        clean["webhook"] = hook
+    return clean
+
+
+def describe_setup(clean):
+    place = "King Legacy" if clean["link"] == build_link("") else "Tùy chọn"
+    lines = [f"Bản Roblox: {'VNG' if clean['pkg'] == PKG_VNG else 'Quốc tế'}",
+             f"Place: {place}",
+             "Cookie: " + ("có" if clean.get("cookie") else "không có"),
+             "Webhook gửi log: " + ("có" if clean.get("webhook") else "không có")]
+    if clean["has_bot"]:
+        lines.append("Bot Discord: bản lite không dùng, bỏ qua")
+    return lines
+
+
+def apply_setup(clean):
+    save_settings(pkg=clean["pkg"], link=clean["link"])
+    if "cookie" in clean:
+        with os.fdopen(os.open(COOKIE_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            f.write(clean["cookie"])
+    if "webhook" in clean:
+        save_webhook(clean["webhook"])
+
+
+def import_setup(code, auto=False):
+    """Giải mã rồi ghi thẳng vào cài đặt. auto=True: không hỏi ghi đè (đã dán mã là muốn cài)."""
+    code = code.strip()
+    if not code:
+        print("Đã hủy.")
+        return
+    data = None
+    for attempt in range(3):
+        password = getpass.getpass("Mật khẩu: ")
+        if not password:
+            print("Đã hủy.")
+            return
+        try:
+            data = unseal_setup(code, password)
+            break
+        except BadPassword as e:
+            print(f"❌ {e}" + (f" (còn {2 - attempt} lần)" if attempt < 2 else ""))
+        except ValueError as e:
+            print(f"❌ {e}")
+            return
+    if data is None:
+        return
+    try:
+        clean = validate_setup(data)
+    except ValueError as e:
+        print(f"❌ {e}")
+        return
+    print("\nMã này sẽ cài:")
+    for line in describe_setup(clean):
+        print(f"  - {line}")
+    if not auto and input("Ghi đè cài đặt hiện tại? (Y/n): ").strip().lower() in ("n", "no"):
+        print("Đã hủy.")
+        return
+    apply_setup(clean)
+    print("✅ Đã cài đặt xong.")
+    if "cookie" in clean:
+        try:
+            print(f"Tài khoản: {Account(clean['cookie']).name}")
+        except (OSError, ValueError, KeyError):
+            print("⚠️ Cookie không dùng được ngay (hết hạn hoặc mất mạng). Nhập lại ở mục 4 nếu cần.")
+        if input("Đăng nhập cookie này vào app Roblox? (y/N): ").strip().lower() in ("y", "yes", "có", "co"):
+            login_app(clean["pkg"], clean["cookie"])
+
+
+def offer_import_setup():
+    """Mở tool: hỏi có dán mã cài đặt không. Enter = không; dán mã thì cài thẳng vào cài đặt."""
+    if not sys.stdin.isatty():
+        return
+    print(f"{C}{B}🔑 Dán mã cài đặt?{X} Enter = bỏ qua")
+    try:
+        code = read_paste("Mã: ").strip()
+        print()
+        if code:
+            import_setup(code, auto=True)
+            time.sleep(1.5)
+    except (KeyboardInterrupt, EOFError):
+        print()
+    except Exception as e:
+        print(f"⚠️ Không cài được từ mã: {type(e).__name__}: {e}")
+        time.sleep(2)
+
+
+class Terminated(BaseException):
+    """Hệ thống gửi tín hiệu tắt (SIGTERM/SIGHUP): Android đóng Termux, hoặc phiên bị đóng."""
+
+
+def on_signal(signum, frame):
+    raise Terminated(signal.Signals(signum).name)
+
+
 def crash(e):
     """Lỗi bất ngờ trong một mục: ghi chi tiết vào ~/.rejoin.log rồi quay về menu thay vì thoát."""
     import traceback
@@ -762,6 +1192,7 @@ def crash(e):
             f.write(f"[{time.strftime('%d/%m %H:%M:%S')}]\n{traceback.format_exc()}\n")
     except OSError:
         pass
+    crash_report(traceback.format_exc())
     print(f"\n⚠️ Lỗi: {type(e).__name__}: {e}")
     print("Chi tiết lưu trong ~/.rejoin.log (gửi file này cho mình nếu lỗi lặp lại).")
     try:
@@ -833,12 +1264,19 @@ def main():
         sys.exit("Tool đang chạy rồi. Dừng bằng: python rejoin_lite.py --stop")
     if "uid=0" not in su("id"):
         sys.exit("Không có quyền root. Hãy cấp root cho Termux.")
+    offer_import_setup()
     threading.Thread(target=note_worker, daemon=True).start()
-    actions = {"1": start, "2": choose_pkg, "3": choose_place, "4": set_cookie, "5": save_script}
+    actions = {"1": start, "2": choose_pkg, "3": choose_place, "4": set_cookie, "5": save_script,
+               "7": setup_webhook}
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, on_signal)
+    report_unclean_exit()
+    start_session()
+    reason, trace = "Bạn chọn thoát (mục 6)", ""
     try:
         while True:
             show_menu()
-            choice = input(f"{Y}{B}Chọn số [1-6]: {X}").strip()
+            choice = input(f"{Y}{B}Chọn số [1-7]: {X}").strip()
             if choice == "6":
                 break
             if choice in actions:
@@ -849,9 +1287,24 @@ def main():
                 except Exception as e:
                     crash(e)
                 time.sleep(2)
-    except (KeyboardInterrupt, EOFError):
+    except KeyboardInterrupt:
         print()
+        reason = "Bấm Ctrl+C"
+    except EOFError:
+        print()
+        reason = "Mất đầu vào bàn phím (cửa sổ Termux bị đóng?)"
+    except Terminated as e:
+        print()
+        reason = f"Bị hệ thống tắt (tín hiệu {e}): Android đóng Termux hoặc phiên bị đóng"
+    except Exception as e:
+        reason, trace = f"Lỗi không xử lý được: {type(e).__name__}: {e}", traceback.format_exc()
+        print(trace)
     finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)   # đang gửi báo cáo thì đừng bị ngắt nữa
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        log(f"Thoát tool: {reason}")
+        exit_report(reason, trace)
+        end_session()
         run_quiet("termux-wake-unlock", shell=True)
     print(CLEAR + "Tạm biệt!")
 

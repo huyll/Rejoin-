@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tool Rejoin 1.10.1 (Full) - chạy trong Termux, cần root.
+"""Tool Rejoin 1.12.0 (Full) - chạy trong Termux, cần root.
 
 Chạy: python rejoin.py
 """
@@ -159,7 +159,7 @@ def su(cmd):
     return r.stdout.strip()
 
 
-VERSION = "1.10.1"
+VERSION = "1.12.0"
 RUN_LOG = os.path.expanduser("~/.rejoin.run.log")   # log lần chạy hiện tại
 ALIVE = os.path.expanduser("~/.rejoin.alive")       # có file này lúc mở tool = lần trước tắt đột ngột
 recent_log = collections.deque(maxlen=30)
@@ -645,7 +645,7 @@ def show_menu():
              ("5", "📜", "Nhập Script"), ("6", "❌", "Exit")]
     items += [("7", "🤖", "Bot Discord"), ("8", "📷", "Chụp Test / Phút báo cáo"),
               ("9", "📦", "Cài APK trong Download"), ("10", "📨", "Gửi tin lên Discord"),
-              ("11", "🔑", "Mã cài đặt (lưu / dán)")]
+              ("11", "🔑", "Mã cài đặt (lưu / dán)"), ("12", "🪝", "Webhook gửi log")]
     for number, icon, text in items:
         print(f"  {C}{number}){X} {icon} {Y}{text}{X}")
     print(f"  {C}u){X} 🔄 {Y}Thoát để cập nhật{X}")
@@ -656,6 +656,7 @@ def show_menu():
     conf = load_discord()
     every = f"Đã cài, báo cáo {'mỗi %d phút' % conf.get('minutes', 10) if conf.get('minutes', 10) else 'tắt'}" if conf else "Chưa cài"
     print(f" Discord: {G}{every}{X}")
+    print(f" Webhook: {G}{'Đã cài' if load_webhook() else 'Chưa cài'}{X}")
     if conf:
         print(f" Gõ {G}!batdau{X} trong Discord để chạy từ xa")
     print(line)
@@ -970,6 +971,118 @@ def save_discord(conf):
         json.dump(conf, f)
 
 
+# ---- Webhook Discord: gửi log khi tool bị văng/thoát (không cần bot) ----
+WEBHOOK_FILE = os.path.expanduser("~/.rejoin.webhook")
+SAFE_WEBHOOK = re.compile(
+    r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/webhooks/\d{15,25}/[\w\-]{20,150}")
+
+
+def load_webhook():
+    try:
+        with open(WEBHOOK_FILE) as f:
+            url = json.load(f).get("url")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return url if isinstance(url, str) and SAFE_WEBHOOK.fullmatch(url) else None
+
+
+def save_webhook(url):
+    with os.fdopen(os.open(WEBHOOK_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump({"url": url}, f)
+
+
+def webhook_post(url, text):
+    body = json.dumps({"content": text[:2000], "allowed_mentions": {"parse": []}}).encode()
+    req = urllib.request.Request(url, data=body, headers={
+        "Content-Type": "application/json",
+        "User-Agent": "DiscordBot (https://localhost, 1.2.0)"})
+    for _ in range(3):
+        try:
+            urllib.request.urlopen(req, timeout=15).close()
+            return
+        except urllib.error.HTTPError as e:
+            if e.code != 429:
+                raise
+            try:
+                wait = float(e.headers.get("Retry-After", 2))
+            except (TypeError, ValueError):
+                wait = 2.0
+            time.sleep(min(wait, 10))
+    raise OSError("Discord đang giới hạn tốc độ gửi (429)")
+
+
+def webhook_send(text, url=None):
+    """Gửi lên webhook, tự cắt thành nhiều tin dưới 2000 ký tự (giữ khối code luôn đóng đủ).
+    Lỗi thì ném ra để nơi gọi tự xử lý."""
+    url = url or load_webhook()
+    if not url:
+        raise ValueError("Chưa cài webhook")
+    carry = ""
+    for part in split_text(text, 1800):
+        part, carry = carry + part, ""
+        if part.count("`" * 3) % 2:
+            part += "\n" + "`" * 3
+            carry = "`" * 3 + "\n"
+        webhook_post(url, part)
+
+
+def webhook_error(e):
+    code = getattr(e, "code", None)
+    return {401: "Webhook sai", 404: "Webhook không còn tồn tại (đã bị xóa?)"}.get(code, failure_detail(e))
+
+
+def setup_webhook():
+    """Mục 12: nhập URL webhook để nhận log khi tool bị văng."""
+    print("Webhook gửi log về Discord khi tool bị văng hoặc thoát (không cần bot).")
+    print("Tạo: Discord > Cài đặt kênh > Tích hợp > Webhook > Webhook mới > Sao chép URL.")
+    print("KHÔNG gửi URL cho ai. Chữ dán vào sẽ không hiện.")
+    if load_webhook():
+        print(f"Đang dùng: {G}đã cài{X}. Gõ xoa để xóa webhook.")
+    try:
+        url = getpass.getpass("URL webhook (Enter = hủy): ").strip()
+    except KeyboardInterrupt:
+        print("\nĐã hủy.")
+        return
+    if not url:
+        return
+    if url.lower() == "xoa":
+        try:
+            os.remove(WEBHOOK_FILE)
+        except OSError:
+            pass
+        print("Đã xóa webhook.")
+        return
+    if not SAFE_WEBHOOK.fullmatch(url):
+        print("URL không đúng dạng https://discord.com/api/webhooks/<số>/<mã>, chưa lưu.")
+        return
+    try:
+        webhook_send(f"✅ Webhook đã kết nối với Tool Rejoin (bản {VERSION}).", url)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        print("Gửi thử thất bại, chưa lưu:", webhook_error(e))
+        return
+    save_webhook(url)
+    print("Đã lưu và gửi tin thử vào kênh.")
+
+
+def crash_report(trace):
+    """Lỗi trong một mục menu: gửi traceback qua webhook ở nền (nếu đã cài)."""
+    if not load_webhook():
+        return
+
+    def work():
+        text = "\n".join([
+            "**⚠️ Lỗi trong tool (đã về menu)**",
+            f"📅 {time.strftime('%d/%m/%Y')}  🕒 {time.strftime('%H:%M:%S')}",
+            f"📱 Máy: {su('getprop ro.product.model') or 'không rõ'}  |  Bản {VERSION}",
+            "**Lỗi:**\n" + code_block(trace.strip().splitlines()[-12:], 700),
+            "**Log gần nhất:**\n" + code_block(list(recent_log)[-15:], 700)])
+        try:
+            webhook_send(text)
+        except (OSError, ValueError, http.client.HTTPException):
+            save_pending(load_pending() + [text])
+    threading.Thread(target=work, daemon=True).start()
+
+
 def pick_channel(token):
     """Liệt kê kênh chữ của các server có bot để chọn bằng số. Trả về (ID, tên kênh) hoặc None."""
     conf = {"token": token}
@@ -1251,6 +1364,7 @@ def crash(e):
             f.write(f"[{time.strftime('%d/%m %H:%M:%S')}]\n{traceback.format_exc()}\n")
     except OSError:
         pass
+    crash_report(traceback.format_exc())
     print(f"\n⚠️ Lỗi: {type(e).__name__}: {e}")
     print("Chi tiết lưu trong ~/.rejoin.log (gửi file này cho mình nếu lỗi lặp lại).")
     try:
@@ -1332,6 +1446,9 @@ def collect_setup():
     if conf:
         data["discord"] = {k: conf[k] for k in
                            ("token", "channel", "user", "minutes", "send_channel", "send_channel_name") if k in conf}
+    hook = load_webhook()
+    if hook:
+        data["webhook"] = hook
     return data
 
 
@@ -1366,6 +1483,11 @@ def validate_setup(data):
             if isinstance(name, str) and SAFE_NAME.fullmatch(name):
                 conf["send_channel_name"] = name
         clean["discord"] = conf
+    hook = data.get("webhook")
+    if hook is not None:
+        if not isinstance(hook, str) or not SAFE_WEBHOOK.fullmatch(hook):
+            raise ValueError("Webhook trong mã không hợp lệ")
+        clean["webhook"] = hook
     return clean
 
 
@@ -1376,7 +1498,8 @@ def describe_setup(data):
             f"Place: {place}",
             "Cookie: " + ("có" if data.get("cookie") else "không có"),
             "Discord: " + (f"có (báo cáo {'mỗi %d phút' % discord.get('minutes', 10) if discord.get('minutes', 10) else 'tắt'})"
-                           if discord else "không có")]
+                           if discord else "không có"),
+            "Webhook gửi log: " + ("có" if data.get("webhook") else "không có")]
 
 
 def apply_setup(clean):
@@ -1386,6 +1509,8 @@ def apply_setup(clean):
             f.write(clean["cookie"])
     if "discord" in clean:
         save_discord(clean["discord"])
+    if "webhook" in clean:
+        save_webhook(clean["webhook"])
 
 
 def copy_clipboard(text):
@@ -1404,7 +1529,7 @@ def export_setup():
     for line in describe_setup(data):
         print(f"  - {line}")
     print("  (không gồm script ở mục 5)")
-    print(f"\n{Y}Mã có token bot và cookie nên được mã hóa bằng mật khẩu bạn đặt.")
+    print(f"\n{Y}Mã có token bot, webhook và cookie nên được mã hóa bằng mật khẩu bạn đặt.")
     print(f"Đừng gửi mã và mật khẩu cùng một chỗ.{X}")
     password = getpass.getpass("Đặt mật khẩu (từ 6 ký tự, Enter = hủy): ")
     if not password:
@@ -1425,8 +1550,11 @@ def export_setup():
         print("Không tự copy được (cần app Termux:API). Giữ ngón tay trên mã để chọn rồi copy.")
 
 
-def import_setup():
-    code = read_paste("Dán mã (Enter = hủy): ").strip()
+def import_setup(code=None, auto=False):
+    """Dán mã để cài lại. auto=True (hỏi lúc mở tool): đã dán mã thì ghi thẳng vào cài đặt, không hỏi ghi đè."""
+    if code is None:
+        code = read_paste("Dán mã (Enter = hủy): ")
+    code = code.strip()
     if not code:
         print("Đã hủy.")
         return
@@ -1454,7 +1582,7 @@ def import_setup():
     print("\nMã này sẽ cài:")
     for line in describe_setup(clean):
         print(f"  - {line}")
-    if input("Ghi đè cài đặt hiện tại? (Y/n): ").strip().lower() in ("n", "no"):
+    if not auto and input("Ghi đè cài đặt hiện tại? (Y/n): ").strip().lower() in ("n", "no"):
         print("Đã hủy.")
         return
     apply_setup(clean)
@@ -1468,6 +1596,24 @@ def import_setup():
             login_app(clean["pkg"], clean["cookie"])
     if "discord" in clean:
         print("Bot Discord đã cài, về menu bot sẽ tự bật. Gõ !batdau trong Discord để chạy từ xa.")
+
+
+def offer_import_setup():
+    """Mở tool: hỏi có dán mã cài đặt không. Enter = không; dán mã thì cài thẳng vào cài đặt."""
+    if not sys.stdin.isatty():
+        return
+    print(f"{C}{B}🔑 Dán mã cài đặt?{X} Enter = bỏ qua (mã tạo ở mục 11)")
+    try:
+        code = read_paste("Mã: ").strip()
+        print()
+        if code:
+            import_setup(code, auto=True)
+            time.sleep(1.5)
+    except (KeyboardInterrupt, EOFError):
+        print()
+    except Exception as e:
+        print(f"⚠️ Không cài được từ mã: {type(e).__name__}: {e}")
+        time.sleep(2)
 
 
 def setup_code_menu():
@@ -1685,9 +1831,9 @@ def code_block(lines, limit):
 
 
 def exit_report(reason, trace=""):
-    """Gửi lý do thoát và log gần nhất lên kênh Discord chính. Không bao giờ làm hỏng việc thoát."""
-    conf = load_discord()
-    if not conf:
+    """Gửi lý do thoát và log gần nhất qua webhook. Không bao giờ làm hỏng việc thoát;
+    gửi lỗi (mất mạng...) thì để dành, lần mở sau gửi lại."""
+    if not load_webhook():
         return
     state = interrupted_state or "Không chạy rejoin lúc thoát"
     head = ["**🔴 Tool đã thoát**", f"❓ Lý do: {reason}",
@@ -1698,10 +1844,12 @@ def exit_report(reason, trace=""):
     if trace:
         parts.append("**Lỗi:**\n" + code_block(trace.strip().splitlines()[-10:], 450))
     parts.append("**Log gần nhất:**\n" + code_block(list(recent_log)[-15:], 700))
+    text = "\n".join(parts)
     try:
-        discord_call(conf, "/messages", "\n".join(parts))
-    except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
-        print("Không gửi được báo cáo thoát lên Discord:", discord_error(e))
+        webhook_send(text)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        print("Không gửi được báo cáo thoát qua webhook:", webhook_error(e))
+        save_pending(load_pending() + [text])
 
 
 PENDING = os.path.expanduser("~/.rejoin.pending")   # báo cáo chưa gửi được (mất mạng...), gửi lại lần sau
@@ -1970,6 +2118,7 @@ def load_pending():
 
 
 def save_pending(items):
+    items = items[-20:]          # chỉ giữ 20 báo cáo mới nhất, khỏi phình file khi chưa cài webhook
     try:
         if items:
             with open(PENDING, "w", encoding="utf-8") as f:
@@ -1981,14 +2130,13 @@ def save_pending(items):
 
 
 def flush_pending():
-    """Gửi các báo cáo còn tồn. Gửi lỗi (mất mạng...) thì giữ lại, lần mở sau gửi tiếp."""
-    conf = load_discord()
+    """Gửi các báo cáo còn tồn qua webhook. Gửi lỗi (mất mạng...) thì giữ lại, lần mở sau gửi tiếp."""
     items = load_pending()
-    while conf and items:
+    while items and load_webhook():
         try:
-            discord_call(conf, "/messages", items[0])
-        except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
-            log("Chưa gửi được báo cáo tắt đột ngột (sẽ gửi lại lần sau): " + discord_error(e))
+            webhook_send(items[0])
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            log("Chưa gửi được báo cáo qua webhook (sẽ gửi lại lần sau): " + webhook_error(e))
             return
         items.pop(0)
         save_pending(items)
@@ -2056,10 +2204,11 @@ def main():
         sys.exit("Tool đang chạy rồi. Dừng bằng: python rejoin.py --stop")
     if "uid=0" not in su("id"):
         sys.exit("Không có quyền root. Hãy cấp root cho Termux.")
+    offer_import_setup()
     threading.Thread(target=note_worker, daemon=True).start()
     actions = {"1": start, "2": choose_pkg, "3": choose_place, "4": set_cookie, "5": save_script,
                "7": setup_discord, "8": cam_menu, "9": install_apk, "10": send_discord,
-               "11": setup_code_menu}
+               "11": setup_code_menu, "12": setup_webhook}
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, on_signal)
     start_bot()
@@ -2069,7 +2218,7 @@ def main():
     try:
         while True:
             show_menu()
-            choice = ask_menu(f"{Y}{B}Chọn số [1-11, u]: {X}").strip().lower()
+            choice = ask_menu(f"{Y}{B}Chọn số [1-12, u]:{X}").strip().lower()
             if choice == "6":
                 break
             if choice in ("u", "eu"):
@@ -2090,7 +2239,7 @@ def main():
                     start_bot()                     # token/kênh mới: bật bot ngay để nhận !batdau
                 elif bot and choice in ("2", "3", "4"):
                     bot.cfg = build_cfg()           # báo cáo dùng đúng bản/place/cookie mới
-                if choice not in ("9", "10", "11"):
+                if choice not in ("9", "10", "11", "12"):
                     time.sleep(2)
     except KeyboardInterrupt:
         print()
