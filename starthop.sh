@@ -13,42 +13,51 @@ get() { curl -fL --retry 5 --retry-delay 3 -o "$2.tmp" "$1" && [ -s "$2.tmp" ] &
 [[ "$CODE" == RJH-* ]] || die "Thiếu mã. Gắn mã RJH-... vào cuối lệnh."
 cd "$HOME" || die "Không vào được thư mục home"
 
-step "1/6 Cập nhật Termux"
+step "1/7 Cập nhật Termux"
 export DEBIAN_FRONTEND=noninteractive
-APT=(apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+APT=(apt-get -y -o Dpkg::Options::=--force-confnew)
 "${APT[@]}" update </dev/null || die "Không cập nhật được (kiểm tra mạng, hoặc chạy termux-change-repo)"
 "${APT[@]}" upgrade </dev/null || die "Nâng cấp gói lỗi"
 "${APT[@]}" install python curl termux-api </dev/null || die "Cài gói lỗi"
 
-step "2/6 Kiểm tra root"
+step "2/7 Kiểm tra root"
 su -c id </dev/null 2>/dev/null | grep -q "uid=0" || die "Chưa có root. Cấp quyền root cho Termux rồi chạy lại lệnh."
 
-step "3/6 Tải và cài Roblox"
+step "3/7 Tải và cài Roblox"
 get "$APK_URL" "$HOME/roblox.apk" || die "Tải APK lỗi"
 out=$(su -c "cp '$HOME/roblox.apk' /data/local/tmp/roblox.apk && chmod 644 /data/local/tmp/roblox.apk && pm install -r -g /data/local/tmp/roblox.apk; rm -f /data/local/tmp/roblox.apk" </dev/null 2>&1)
 echo "$out"
 echo "$out" | grep -q "Success" || die "Cài APK lỗi. Nếu báo INSTALL_FAILED_UPDATE_INCOMPATIBLE: gỡ Roblox cũ rồi chạy lại."
 rm -f "$HOME/roblox.apk"
 
-step "4/6 Cài script vào Autoexec"
+step "4/7 Mở Roblox lần đầu rồi đóng"
+for p in com.roblox.client com.roblox.client.vnggames; do
+  if su -c "pm path $p" </dev/null >/dev/null 2>&1; then
+    su -c "monkey -p $p -c android.intent.category.LAUNCHER 1" </dev/null >/dev/null 2>&1
+    sleep 20
+    su -c "am force-stop $p" </dev/null >/dev/null 2>&1
+  fi
+done
+
+step "5/7 Cài script vào Autoexec"
 get "$BASE/autoexec.lua" "$HOME/autoexec.lua" || die "Tải autoexec.lua lỗi"
 su -c "mkdir -p '$AUTODIR' && cp '$HOME/autoexec.lua' '$AUTODIR/autoexec.lua'" </dev/null || die "Chép script lỗi"
 
-step "5/6 Tải tool và nạp mã"
+step "6/7 Tải tool và nạp mã"
 get "$BASE/rejoinhop.py" "$HOME/rejoinhop.py" || die "Tải rejoinhop.py lỗi"
 python rejoinhop.py --stop </dev/null >/dev/null 2>&1
-su -c "pkill -f 'rejoinhop[.]py --auto'" </dev/null >/dev/null 2>&1
+su -c "pkill -f '^[^ ]*python[^ ]* rejoinhop[.]py --auto'" </dev/null >/dev/null 2>&1
 sleep 2
 python rejoinhop.py --setup "$CODE" </dev/null || die "Nạp mã hoặc đăng nhập cookie lỗi"
 for p in com.roblox.client com.roblox.client.vnggames; do
   su -c "pm path $p >/dev/null 2>&1 && appops set $p MANAGE_EXTERNAL_STORAGE allow" </dev/null >/dev/null 2>&1
 done
 
-step "6/6 Chạy tool ở nền"
+step "7/7 Chạy tool ở nền"
 termux-wake-lock </dev/null >/dev/null 2>&1 &
 su -c "cd '$HOME' && nohup '$PREFIX/bin/python' rejoinhop.py --auto > rejoinhop.out 2>&1 < /dev/null &" </dev/null
 sleep 15
-if su -c "pgrep -f 'rejoinhop[.]py --auto'" </dev/null >/dev/null 2>&1; then
+if su -c "pgrep -f '^[^ ]*python[^ ]* rejoinhop[.]py --auto'" </dev/null >/dev/null 2>&1; then
   echo "✅ Xong. Tool đang chạy. Xem log: tail -f ~/rejoinhop.out"
 else
   tail -n 20 "$HOME/rejoinhop.out" 2>/dev/null
