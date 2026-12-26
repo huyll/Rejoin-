@@ -6,13 +6,15 @@ BASE="${REJOIN_BASE:-https://raw.githubusercontent.com/huyll/Rejoin-/main}"
 echo
 echo "★ TOOL REJOIN ★"
 echo
+echo "  3) Hop - mở luôn khi bấm Enter"
 echo "  1) Full - đủ tính năng"
 echo "  2) Lite - chỉ tính năng cốt lõi (mục 1-5)"
 echo
 while true; do
-  read -r -p "Chọn bản [1/2] (Enter = Full): " c </dev/tty || exit 1
+  read -r -p "Chọn bản [1/2/3] (Enter = Hop): " c </dev/tty || exit 1
   case "$c" in
-    1|"") f=rejoin.py; break ;;
+    3|"") f=rejoinhop.py; break ;;
+    1) f=rejoin.py; break ;;
     2) f=rejoin_lite.py; break ;;
   esac
 done
