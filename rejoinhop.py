@@ -392,6 +392,7 @@ class Account:
     def reset(self):
         self.server = None          # (placeId, gameId) của máy này
         self.joined_at = time.time()
+        self.offline_since = None   # thời điểm bắt đầu mất trạng thái trong game (chờ teleport/hop)
 
     def check(self):
         """Trả về (lý do cần rejoin hoặc None, mô tả)."""
@@ -406,19 +407,28 @@ class Account:
             return None, "Không hỏi được Roblox API"
 
         if p.get("userPresenceType") != 2:
+            kind = {0: "Offline", 1: "Online"}.get(p.get("userPresenceType"), "khác")
             # Vừa vào game thì Roblox cần một lúc mới cập nhật
             if self.server is None and time.time() - self.joined_at < 90:
-                kind = {0: "Offline", 1: "Online"}.get(p.get("userPresenceType"), "khác")
                 return None, f"API: acc đang {kind}, chờ vào game"
+            # Chờ 30s để không tắt nhầm khi mainhop đang teleport sang server mới
+            t = time.time()
+            if self.offline_since is None:
+                self.offline_since = t
+            waited = int(t - self.offline_since)
+            if waited < 30:
+                return None, f"API: acc đang {kind} ({waited}s/30s), chờ hop/vào lại"
             return "Tài khoản không còn trong game", "API: không trong game"
 
+        self.offline_since = None
         now = (p.get("placeId"), p.get("gameId"))
         if not now[1]:
             return None, "API: đang trong game"
-        if self.server is None or now[0] != self.server[0]:
-            self.server = now       # lần đầu, hoặc dịch chuyển sang Sea khác
-        elif now[1] != self.server[1]:
-            return "Tài khoản đang ở server khác (máy khác đăng nhập?)", "API: đổi server"
+        if self.server is None or now[0] != self.server[0] or now[1] != self.server[1]:
+            changed_server = self.server is not None and now[0] == self.server[0] and now[1] != self.server[1]
+            self.server = now       # lần đầu, dịch chuyển sang Sea khác, hoặc mainhop đổi server
+            if changed_server:
+                return None, "API: đang trong game (đã đổi server)"
         return None, "API: đang trong game"
 
     def online_label(self):
