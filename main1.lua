@@ -87,8 +87,9 @@ local CONFIG = {
     store = {
         fruitMatch = { "fruit" },
         buttonText = { "store", "collect" },
-        maxTries = 5,
-        retryDelay = 10,
+        maxTries = 2,
+        retryDelay = 3,
+        skipSeconds = 1800, -- trái reset rồi vẫn còn thì bỏ qua 30 phút
         clickBlockSeconds = 5,
     },
     weaponMatch = {
@@ -186,6 +187,8 @@ local State = {
     appNowMs = nil,
     -- farm
     storing = false,
+    resetting = false,
+    resetTool = nil,
     clickBlockedUntil = 0,
     floorY = CONFIG.minY,
     topPart = nil,
@@ -234,6 +237,7 @@ local Saved = {
     done = {},
     hopDelay = CONFIG.hopDelay,
     priority = nil,
+    skipFruit = {}, -- tên trái không cất được, reset vẫn còn
     farm = {
         storeFruit = true,
         autoKen = true,
@@ -341,6 +345,9 @@ do
         end
         if decoded.hopDelay == CONFIG.hopDelayOk or decoded.hopDelay == CONFIG.hopDelay then
             Saved.hopDelay = decoded.hopDelay
+        end
+        for name, at in pairs(type(decoded.skipFruit) == "table" and decoded.skipFruit or {}) do
+            if type(at) == "number" and os.time() - at < CONFIG.store.skipSeconds then Saved.skipFruit[name] = at end
         end
         local pref = decoded.priority
         if type(pref) == "table" and type(pref.jobId) == "string" and pref.jobId ~= "" then
@@ -1139,17 +1146,21 @@ do
         return Util.matches(tool.Name, CONFIG.store.fruitMatch)
     end
 
+    local function skipped(name)
+        local at = Saved.skipFruit[name]
+        return at ~= nil and os.time() - at < CONFIG.store.skipSeconds
+    end
+
     function Farm.hasPendingFruit()
         if not Saved.farm.storeFruit then return false end
         local c = LP.Character
         local bp = LP:FindFirstChildOfClass("Backpack")
-        local now = os.clock()
         for _, holder in ipairs({ c, bp }) do
             if holder then
                 for _, item in ipairs(holder:GetChildren()) do
-                    if item:IsA("Tool") and Farm.isFruitItem(item) then
+                    if item:IsA("Tool") and Farm.isFruitItem(item) and not skipped(item.Name) then
                         local info = storeTried[item]
-                        if not info or (info.count < CONFIG.store.maxTries and now >= info.nextAt) then
+                        if not info or info.count < CONFIG.store.maxTries then
                             return true
                         end
                     end
@@ -1161,7 +1172,8 @@ do
 
     -- Bận đánh boss, nhặt rương hoặc cất trái -> KHÔNG hop (kể cả app ra lệnh)
     function Farm.isBusy()
-        if State.storing then return true end
+        if State.storing or State.resetting or State.resetTool then return true end
+        if Saved.autoHop and Farm.hasPendingFruit() then return true end
         if State.target and State.target.Parent then return true end
         if State.chestGoal and State.chestGoal.inst and State.chestGoal.inst.Parent then return true end
         return false
@@ -1522,7 +1534,7 @@ do
         for _, holder in ipairs({ c, LP:FindFirstChildOfClass("Backpack") }) do
             if holder then
                 for _, item in ipairs(holder:GetChildren()) do
-                    if item:IsA("Tool") and Farm.isFruitItem(item) then
+                    if item:IsA("Tool") and Farm.isFruitItem(item) and not skipped(item.Name) then
                         local info = storeTried[item]
                         if not info or (info.count < CONFIG.store.maxTries and now >= info.nextAt) then
                             return item
@@ -1556,7 +1568,7 @@ do
 
                 local button = nil
                 local started, clicked = os.clock(), false
-                while isAlive() and not button and os.clock() - started < 6 do
+                while isAlive() and not button and os.clock() - started < 4 do
                     task.wait(0.3)
                     button = findStoreButton(before)
                     -- Activate không mở bảng thì bấm thêm vào màn hình
@@ -1591,13 +1603,44 @@ do
                         Util.log("BUTTON " .. b:GetFullName() .. " | " .. buttonText(b))
                     end
                     Util.saveLog()
+                    if button then info.pressFails = (info.pressFails or 0) + 1 end
+                    -- chỉ reset khi cả 2 lần đều bấm được nút mà trái vẫn còn
+                    if (info.pressFails or 0) >= CONFIG.store.maxTries then State.resetTool = tool end
                 end
             end)
+            info.nextAt = os.clock() + CONFIG.store.retryDelay
             if not ok then Util.setLog("Lỗi cất trái: " .. tostring(err), true) end
             if hum and hum.Parent and tool and (tool.Parent == hum.Parent or stored) then
                 pcall(function() hum:UnequipTools() end)
             end
             State.storing = false
+        end)
+    end
+
+    -- Chết để bỏ trái không cất được; sống lại vẫn còn thì bỏ qua trái đó
+    local function resetForFruit(hum)
+        local name = State.resetTool.Name
+        local oldChar = LP.Character
+        State.resetTool = nil
+        State.resetting = true
+        Util.setLog("Reset để bỏ trái: " .. name)
+        Util.log("RESET bỏ trái " .. name)
+        Util.saveLog()
+        task.spawn(function()
+            pcall(function()
+                hum.Health = 0
+                local started = os.clock()
+                while isAlive() and LP.Character == oldChar and os.clock() - started < 20 do task.wait(0.5) end
+                task.wait(5) -- chờ game phát lại đồ
+                local bp = LP:FindFirstChildOfClass("Backpack")
+                local c = LP.Character
+                if (bp and bp:FindFirstChild(name)) or (c and c:FindFirstChild(name)) then
+                    Saved.skipFruit[name] = os.time()
+                    Util.saveState()
+                    Util.log("Bỏ qua trái: " .. name)
+                end
+            end)
+            State.resetting = false
         end)
     end
 
@@ -1786,6 +1829,26 @@ do
             elseif Saved.farm.storeFruit and not State.storing then
                 local fruit = nextFruit(c)
                 if fruit then storeFruit(hum, fruit) end
+            end
+        end
+
+        if State.resetting then
+            State.moving = false
+            Farm.restoreCollisions()
+            return
+        end
+        if State.resetTool and not State.target and not State.chestGoal and not State.storing then
+            -- vừa hạ boss mà rương chưa nhận thì chờ (tối đa 90s)
+            local waitingChest = State.bossDiedAt and not State.chestReward
+                and not (State.chest and State.chest.goneAt)
+                and now - State.bossDiedAt < CONFIG.afterDeath
+            if not State.resetTool.Parent then
+                State.resetTool = nil
+            elseif not waitingChest then
+                State.moving = false
+                Farm.restoreCollisions()
+                resetForFruit(hum)
+                return
             end
         end
 
