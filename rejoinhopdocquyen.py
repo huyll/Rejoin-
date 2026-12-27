@@ -57,7 +57,7 @@ def fix_owner():
         home = os.path.expanduser("~")
         st = os.stat(home)
         for name in os.listdir(home):
-            if name.startswith(".rejoin.") or name == "rejoinhop.out":
+            if name.startswith(".rejoin.") or name in ("rejoinhop.out", "rejoinhopdocquyen.out"):
                 os.chown(os.path.join(home, name), st.st_uid, st.st_gid)
     except OSError:
         pass
@@ -566,6 +566,7 @@ def run(cfg):
     while True:
         roblox_pids = get_pids(cfg["pkg"])
         reason = None
+        last_api = None
         if not roblox_pids:
             reason = "Roblox đã thoát / bị văng"
         elif disconnected.is_set():
@@ -582,6 +583,7 @@ def run(cfg):
             account = cfg.get("account")
             if account and not reason:
                 problem, detail = account.check()
+                last_api = (problem, detail)
                 log(detail)
                 if detail == "API: đang trong game":
                     joined.set()
@@ -589,16 +591,17 @@ def run(cfg):
                     joined.clear()
                 if problem:
                     sleep(10)  # hỏi lại lần nữa cho chắc
-                    reason = account.check()[0]
+                    last_api = account.check()
+                    reason = last_api[0]
 
         if reason:
             account = cfg.get("account")
             if account:
-                problem, cdetail = account.check()
+                problem, cdetail = last_api if last_api is not None else account.check()
                 log(f"Kiểm tra cookie trước khi tắt: {cdetail}")
-                if problem and "hết hạn" in str(problem).lower():
-                    notify(f"🛑 {problem} - dừng tự động")
-                    log(f"Dừng vì cookie lỗi: {problem}")
+                if "hết hạn" in str(cdetail or "").lower():
+                    notify(f"🛑 {cdetail} - dừng tự động")
+                    log(f"Dừng vì cookie lỗi: {cdetail}")
                     break
                 if not problem and cdetail == "API: đang trong game" and "Disconnected" in reason:
                     log("Cookie báo vẫn đang trong game, bỏ qua tắt Roblox.")
