@@ -57,6 +57,7 @@ for p in xyz.zeseka.kakeca; do
 done
 
 step "7/7 Chạy tool ở nền"
+su -c "dumpsys deviceidle whitelist +com.termux" </dev/null >/dev/null 2>&1
 termux-wake-lock </dev/null >/dev/null 2>&1 &
 su -c "cd '$HOME' && nohup '$PREFIX/bin/python' rejoinhopdocquyen.py --auto > rejoinhopdocquyen.out 2>&1 < /dev/null &" </dev/null
 sleep 15
