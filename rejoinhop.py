@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tool Rejoin Hop 1.4.0 - chạy trong Termux, cần root.
+"""Tool Rejoin Hop 1.5.0 - chạy trong Termux, cần root.
 
 Bản rút từ Tool Rejoin 1.15.0, bỏ: bot Discord, chụp test/báo cáo, gửi tin Discord, webhook, reset giảm RAM.
 Chạy: python rejoinhop.py   (--auto: rejoin ngay, không menu; --stop: dừng)
@@ -65,7 +65,7 @@ def fix_owner():
 
 CONFIG = os.path.expanduser("~/.rejoin.json")
 PKG_VNG = "com.roblox.client.vnggames"
-PKG_OLD_VNG = "xyz.zeseka.kakeca"        # bản Arceus X mod đã bỏ: cài đặt/mã cũ tự chuyển sang VNG
+PKG_ARCEUS = "xyz.zeseka.kakeca"        # bản Arceus X mod, chỉ dùng khi chạy --setup ... --pkg
 PKG_GLOBAL = "com.roblox.client"
 API_PKG = "com.termux.api"
 DEFAULT_PLACE = "4520749081"  # King Legacy
@@ -186,7 +186,7 @@ def su(cmd):
     return r.stdout.strip()
 
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 
 def log(msg):
@@ -623,8 +623,6 @@ def load_settings():
             settings.update(json.load(f))
     except (OSError, ValueError):
         pass
-    if settings["pkg"] == PKG_OLD_VNG:
-        settings["pkg"] = PKG_VNG
     return settings
 
 
@@ -651,7 +649,7 @@ def show_menu():
         print(f"  {C}{number}){X} {icon} {Y}{text}{X}")
     print(f"  {C}u){X} 🔄 {Y}Thoát để cập nhật{X}")
     print(line)
-    print(f" Bản    : {G}{'VNG' if s['pkg'] == PKG_VNG else 'Quốc tế'}{X}")
+    print(f" Bản    : {G}{'Arceus X' if s['pkg'] == PKG_ARCEUS else 'VNG' if s['pkg'] == PKG_VNG else 'Quốc tế'}{X}")
     print(f" Place  : {G}{place}{X}")
     print(f" Cookie : {G}{'Đã lưu' if os.path.exists(COOKIE_FILE) else 'Chưa có'}{X}")
     print(line)
@@ -967,7 +965,7 @@ def validate_setup(data):
     if not isinstance(data, dict) or data.get("v") != 1:
         raise ValueError("Mã thuộc phiên bản khác, không dùng được")
     pkg, link = data.get("pkg"), data.get("link")
-    if pkg == PKG_OLD_VNG:          # mã tạo từ bản cũ
+    if pkg == PKG_ARCEUS:           # mã tạo trên máy Arceus X: mặc định là VNG, --pkg sẽ đổi lại
         pkg = PKG_VNG
     if pkg not in (PKG_VNG, PKG_GLOBAL):
         raise ValueError("Bản Roblox trong mã không hợp lệ")
@@ -1214,7 +1212,7 @@ def end_session():
         hb_thread.join(3)
 
 
-def quick_setup(code):
+def quick_setup(code, app=None):
     """--setup <mã RJH->: cài đặt và đăng nhập cookie không hỏi gì (starthop.sh dùng). Trả về True nếu xong."""
     if not "".join(code.split()).startswith(PLAIN_PREFIX):
         print("❌ --setup chỉ nhận mã RJH- (tạo ở mục 8 của bản hop).")
@@ -1224,6 +1222,8 @@ def quick_setup(code):
     except ValueError as e:
         print(f"❌ {e}")
         return False
+    if app:
+        clean["pkg"] = app
     apply_setup(clean)
     pkg = clean["pkg"]
     if not su(f"pm path {pkg}"):
@@ -1247,7 +1247,12 @@ def main():
         rest = sys.argv[sys.argv.index("--setup") + 1:]
         if "uid=0" not in su("id"):
             sys.exit("Không có quyền root. Hãy cấp root cho Termux.")
-        ok = quick_setup(rest[0] if rest else "")
+        app = None
+        if "--pkg" in sys.argv[:-1]:
+            app = sys.argv[sys.argv.index("--pkg") + 1]
+            if app not in (PKG_VNG, PKG_GLOBAL, PKG_ARCEUS):
+                sys.exit("Tên app sau --pkg không hợp lệ.")
+        ok = quick_setup(rest[0] if rest else "", app)
         fix_owner()
         sys.exit(0 if ok else 1)
     if "--stop" in sys.argv:

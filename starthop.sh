@@ -41,7 +41,14 @@ for p in com.roblox.client.vnggames com.roblox.client; do
 done
 
 step "5/7 Cài script vào Autoexec"
-echo 'loadstring(game:HttpGet("https://boss-tracker-vu8h.onrender.com/loader.obf.lua"))()' > "$HOME/autoexec.txt"
+cat > "$HOME/autoexec.txt" <<'LUA'
+if not game:IsLoaded() then game.Loaded:Wait() end
+local env = getgenv()
+if env.DaChay then return end
+env.DaChay = true
+task.wait(15)
+loadstring(game:HttpGet("https://boss-tracker-vu8h.onrender.com/loader.obf.lua"))()
+LUA
 su -c "mkdir -p '$AUTODIR' && cp '$HOME/autoexec.txt' '$AUTODIR/autoexec.txt'" </dev/null || die "Chép script lỗi"
 
 step "6/7 Tải tool và nạp mã"
