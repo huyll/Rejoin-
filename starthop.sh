@@ -31,7 +31,7 @@ echo "$out" | grep -q "Success" || die "Cài APK lỗi. Nếu báo INSTALL_FAILE
 rm -f "$HOME/roblox.apk"
 
 step "4/7 Mở Roblox lần đầu rồi đóng"
-for p in com.roblox.client com.roblox.client.vnggames; do
+for p in xyz.zeseka.kakeca com.roblox.client; do
   if su -c "pm path $p" </dev/null >/dev/null 2>&1; then
     su -c "monkey -p $p -c android.intent.category.LAUNCHER 1" </dev/null >/dev/null 2>&1
     sleep 20
@@ -49,7 +49,7 @@ python rejoinhop.py --stop </dev/null >/dev/null 2>&1
 su -c "pkill -f '^[^ ]*python[^ ]* rejoinhop[.]py --auto'" </dev/null >/dev/null 2>&1
 sleep 2
 python rejoinhop.py --setup "$CODE" </dev/null || die "Nạp mã hoặc đăng nhập cookie lỗi"
-for p in com.roblox.client com.roblox.client.vnggames; do
+for p in xyz.zeseka.kakeca com.roblox.client; do
   su -c "pm path $p >/dev/null 2>&1 && appops set $p MANAGE_EXTERNAL_STORAGE allow" </dev/null >/dev/null 2>&1
 done
 
