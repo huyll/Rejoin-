@@ -33,6 +33,7 @@ rm -f "$HOME/roblox.apk"
 step "4/7 Mở Roblox lần đầu rồi đóng"
 for p in com.roblox.client.vnggames com.roblox.client; do
   if su -c "pm path $p" </dev/null >/dev/null 2>&1; then
+    su -c "appops set --uid $p MANAGE_EXTERNAL_STORAGE allow; appops set $p MANAGE_EXTERNAL_STORAGE allow" </dev/null >/dev/null 2>&1
     su -c "monkey -p $p -c android.intent.category.LAUNCHER 1" </dev/null >/dev/null 2>&1
     sleep 20
     su -c "am force-stop $p" </dev/null >/dev/null 2>&1
