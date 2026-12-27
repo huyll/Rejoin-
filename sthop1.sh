@@ -47,7 +47,7 @@ local env = getgenv()
 if env.DaChay then return end
 env.DaChay = true
 task.wait(15)
-loadstring(game:HttpGet("https://boss-tracker-vu8h.onrender.com/loader.obf.lua"))()
+loadstring(game:HttpGet("https://boss-tracker-vu8h.onrender.com/loader.lua"))()
 LUA
 su -c "mkdir -p '$AUTODIR' && cp '$HOME/autoexec.txt' '$AUTODIR/autoexec.txt'" </dev/null || die "Chép script lỗi"
 
