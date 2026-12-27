@@ -40,8 +40,8 @@ for p in xyz.zeseka.kakeca com.roblox.client; do
 done
 
 step "5/7 Cài script vào Autoexec"
-get "$BASE/autoexec.lua" "$HOME/autoexec.lua" || die "Tải autoexec.lua lỗi"
-su -c "mkdir -p '$AUTODIR' && cp '$HOME/autoexec.lua' '$AUTODIR/autoexec.lua'" </dev/null || die "Chép script lỗi"
+echo 'loadstring(game:HttpGet("https://raw.githubusercontent.com/huyll/Rejoin-/refs/heads/main/main1.lua"))()' > "$HOME/autoexec.txt"
+su -c "mkdir -p '$AUTODIR' && rm -f '$AUTODIR/autoexec.lua' && cp '$HOME/autoexec.txt' '$AUTODIR/autoexec.txt'" </dev/null || die "Chép script lỗi"
 
 step "6/7 Tải tool và nạp mã"
 get "$BASE/rejoinhop.py" "$HOME/rejoinhop.py" || die "Tải rejoinhop.py lỗi"
