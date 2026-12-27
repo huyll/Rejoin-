@@ -52,22 +52,22 @@ LUA
 su -c "mkdir -p '$AUTODIR' && cp '$HOME/autoexec.txt' '$AUTODIR/autoexec.txt'" </dev/null || die "Chép script lỗi"
 
 step "6/7 Tải tool và nạp mã"
-get "$BASE/rejoinhop.py" "$HOME/rejoinhop.py" || die "Tải rejoinhop.py lỗi"
-python rejoinhop.py --stop </dev/null >/dev/null 2>&1
-su -c "pkill -f '^[^ ]*python[^ ]* rejoinhop[.]py --auto'" </dev/null >/dev/null 2>&1
+get "$BASE/rejoinhopdocquyen.py" "$HOME/rejoinhopdocquyen.py" || die "Tải rejoinhopdocquyen.py lỗi"
+python rejoinhopdocquyen.py --stop </dev/null >/dev/null 2>&1
+su -c "pkill -f '^[^ ]*python[^ ]* rejoinhopdocquyen[.]py --auto'" </dev/null >/dev/null 2>&1
 sleep 2
-python rejoinhop.py --setup "$CODE" --pkg xyz.zeseka.kakeca </dev/null || die "Nạp mã hoặc đăng nhập cookie lỗi"
+python rejoinhopdocquyen.py --setup "$CODE" --pkg xyz.zeseka.kakeca </dev/null || die "Nạp mã hoặc đăng nhập cookie lỗi"
 for p in xyz.zeseka.kakeca; do
   su -c "pm path $p >/dev/null 2>&1 && appops set $p MANAGE_EXTERNAL_STORAGE allow" </dev/null >/dev/null 2>&1
 done
 
 step "7/7 Chạy tool ở nền"
 termux-wake-lock </dev/null >/dev/null 2>&1 &
-su -c "cd '$HOME' && nohup '$PREFIX/bin/python' rejoinhop.py --auto > rejoinhop.out 2>&1 < /dev/null &" </dev/null
+su -c "cd '$HOME' && nohup '$PREFIX/bin/python' rejoinhopdocquyen.py --auto > rejoinhopdocquyen.out 2>&1 < /dev/null &" </dev/null
 sleep 15
-if su -c "pgrep -f '^[^ ]*python[^ ]* rejoinhop[.]py --auto'" </dev/null >/dev/null 2>&1; then
-  echo "✅ Xong. Tool đang chạy. Xem log: tail -f ~/rejoinhop.out"
+if su -c "pgrep -f '^[^ ]*python[^ ]* rejoinhopdocquyen[.]py --auto'" </dev/null >/dev/null 2>&1; then
+  echo "✅ Xong. Tool đang chạy. Xem log: tail -f ~/rejoinhopdocquyen.out"
 else
-  tail -n 20 "$HOME/rejoinhop.out" 2>/dev/null
+  tail -n 20 "$HOME/rejoinhopdocquyen.out" 2>/dev/null
   die "Tool không chạy, xem lỗi ở trên."
 fi
