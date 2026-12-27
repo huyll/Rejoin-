@@ -2,8 +2,8 @@
 # Cài tự động máy mới: bash -c "$(curl -fsSL <link>/starthop.sh)" _ RJH-mã
 CODE="${1:-}"
 BASE="${REJOIN_BASE:-https://raw.githubusercontent.com/huyll/Rejoin-/main}"
-APK_URL="${APK_URL:-https://github.com/huyll/Rejoin-/releases/download/apk/roblox.apk}"
-AUTODIR="${AUTODIR:-/storage/emulated/0/Arceus X/Autoexec}"
+APK_URL="${APK_URL:-https://github.com/huyll/Rejoin-/releases/download/apk/roblox1.apk}"
+AUTODIR="${AUTODIR:-/storage/emulated/0/Delta/Autoexecute}"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 
 die() { echo "❌ $*"; exit 1; }
@@ -31,7 +31,7 @@ echo "$out" | grep -q "Success" || die "Cài APK lỗi. Nếu báo INSTALL_FAILE
 rm -f "$HOME/roblox.apk"
 
 step "4/7 Mở Roblox lần đầu rồi đóng"
-for p in xyz.zeseka.kakeca com.roblox.client; do
+for p in com.roblox.client.vnggames com.roblox.client; do
   if su -c "pm path $p" </dev/null >/dev/null 2>&1; then
     su -c "monkey -p $p -c android.intent.category.LAUNCHER 1" </dev/null >/dev/null 2>&1
     sleep 20
@@ -41,7 +41,7 @@ done
 
 step "5/7 Cài script vào Autoexec"
 echo 'loadstring(game:HttpGet("https://boss-tracker-vu8h.onrender.com/loader.obf.lua"))()' > "$HOME/autoexec.txt"
-su -c "mkdir -p '$AUTODIR' && rm -f '$AUTODIR/autoexec.lua' && cp '$HOME/autoexec.txt' '$AUTODIR/autoexec.txt'" </dev/null || die "Chép script lỗi"
+su -c "mkdir -p '$AUTODIR' && cp '$HOME/autoexec.txt' '$AUTODIR/autoexec.txt'" </dev/null || die "Chép script lỗi"
 
 step "6/7 Tải tool và nạp mã"
 get "$BASE/rejoinhop.py" "$HOME/rejoinhop.py" || die "Tải rejoinhop.py lỗi"
@@ -49,7 +49,7 @@ python rejoinhop.py --stop </dev/null >/dev/null 2>&1
 su -c "pkill -f '^[^ ]*python[^ ]* rejoinhop[.]py --auto'" </dev/null >/dev/null 2>&1
 sleep 2
 python rejoinhop.py --setup "$CODE" </dev/null || die "Nạp mã hoặc đăng nhập cookie lỗi"
-for p in xyz.zeseka.kakeca com.roblox.client; do
+for p in com.roblox.client.vnggames com.roblox.client; do
   su -c "pm path $p >/dev/null 2>&1 && appops set $p MANAGE_EXTERNAL_STORAGE allow" </dev/null >/dev/null 2>&1
 done
 

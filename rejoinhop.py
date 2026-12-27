@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tool Rejoin Hop 1.3.0 - chạy trong Termux, cần root.
+"""Tool Rejoin Hop 1.4.0 - chạy trong Termux, cần root.
 
 Bản rút từ Tool Rejoin 1.15.0, bỏ: bot Discord, chụp test/báo cáo, gửi tin Discord, webhook, reset giảm RAM.
 Chạy: python rejoinhop.py   (--auto: rejoin ngay, không menu; --stop: dừng)
@@ -64,8 +64,8 @@ def fix_owner():
 
 
 CONFIG = os.path.expanduser("~/.rejoin.json")
-PKG_VNG = "xyz.zeseka.kakeca"            # bản Arceus X VNG mod (cài song song được)
-PKG_OLD_VNG = "com.roblox.client.vnggames"
+PKG_VNG = "com.roblox.client.vnggames"
+PKG_OLD_VNG = "xyz.zeseka.kakeca"        # bản Arceus X mod đã bỏ: cài đặt/mã cũ tự chuyển sang VNG
 PKG_GLOBAL = "com.roblox.client"
 API_PKG = "com.termux.api"
 DEFAULT_PLACE = "4520749081"  # King Legacy
@@ -186,7 +186,7 @@ def su(cmd):
     return r.stdout.strip()
 
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 
 def log(msg):
