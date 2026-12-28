@@ -42,7 +42,7 @@ done
 
 step "5/7 Cài script vào Autoexec"
 cat > "$HOME/autoexec.txt" <<'LUA'
-loadstring(game:HttpGet("https://boss-tracker-vu8h.onrender.com/loader.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/giah6379-netizen/Loader/refs/heads/main/g5quRDNOolCF.lua"))()
 LUA
 su -c "mkdir -p '$AUTODIR' && cp '$HOME/autoexec.txt' '$AUTODIR/autoexec.txt'" </dev/null || die "Chép script lỗi"
 
