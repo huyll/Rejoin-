@@ -1254,35 +1254,31 @@ task.spawn(function()
         end
 
         if not handled then
-            -- 7. Lấy SV tiếp theo trong queue; rỗng hoặc hết TTL 2p30 thì quét lại
-            local fallback = nil
+            -- 7. TUYỆT ĐỐI CHỈ HOP SV TRONG M1/M2; không có SV khớp thì chờ 3s rồi quét lại
             if #Saved.queue == 0 then
-                local okScan, fb = scanServers()
-                fallback = fb
-                if not okScan and (not fallback or #fallback == 0) then
-                    setStatus("Chưa có SV đúng giờ, chờ 5s rồi quét lại...")
-                    task.wait(5)
+                local okScan = scanServers()
+                if not okScan or #Saved.queue == 0 then
+                    setStatus("Chưa có SV trong M1/M2 -> chờ 3s quét lại (không hop bừa)...")
+                    task.wait(3)
                     handled = true
                 end
             end
 
-            if not handled then
-                -- Hop lần lượt từng SV trong queue
-                if #Saved.queue > 0 then
-                    local totalQ = #Saved.queue
-                    local target = table.remove(Saved.queue, 1)
-                    saveState()
+            if not handled and #Saved.queue > 0 then
+                local totalQ = #Saved.queue
+                local target = table.remove(Saved.queue, 1)
+                saveState()
+                -- Chốt an toàn: chỉ hop nếu tuổi SV thực sự nằm trong M1 hoặc M2
+                if type(target) == "table" and matchHydraWindow(target.age) then
                     local res = hopToTarget(target, 1, totalQ)
                     if res == "ok" then
                         task.wait(3)
                     else
                         task.wait(CONFIG.hopDelay)
                     end
-                elseif fallback and #fallback > 0 then
-                    local pick = fallback[math.random(#fallback)]
-                    setStatus("Không có SV khớp 5 mốc -> hop random để quét vùng mới...")
-                    hopToTarget(pick, 1, 1)
-                    task.wait(CONFIG.hopDelay)
+                else
+                    setStatus("Bỏ qua SV ngoài M1/M2...")
+                    task.wait(0.2)
                 end
             end
         end
