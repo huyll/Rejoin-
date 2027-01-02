@@ -13,7 +13,7 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local CONFIG = {
-    version = "v1.0",
+    version = "v1.1",
     stateDir = "HydraSolo",
     stateFile = "HydraSolo/state.json",
     logFile = "HydraSolo/log.txt",
@@ -455,40 +455,66 @@ local function scanServers()
 
     if list then
         total = #list
+        local skippedRecent, skippedDone = 0, 0
+        local nearM1, nearM2 = nil, nil
         for _, entry in ipairs(list) do
             if type(entry) == "table" and type(entry.JobId) == "string"
                 and type(entry.CreatedAt) == "number"
                 and (entry.PlaceId or game.PlaceId) == game.PlaceId
-                and entry.JobId ~= game.JobId
-                and not Saved.recent[entry.JobId]
-                and not Saved.done[entry.JobId] then
+                and entry.JobId ~= game.JobId then
                 local players = entry.PlayerCount or 0
                 local maxP = entry.MaxPlayers or Services.Players.MaxPlayers
-                -- Chấp nhận cả SV FULL nếu nằm trong M1/M2 (để thử retry 772)
                 local age = math.max(0, nowServer - entry.CreatedAt)
                 local mIdx, mLabel = matchHydraWindow(age)
-                if mIdx then
-                    table.insert(matched, {
-                        jobId = entry.JobId,
-                        placeId = entry.PlaceId or game.PlaceId,
-                        age = age,
-                        winIdx = mIdx,
-                        label = mLabel,
-                        players = players,
-                        maxPlayers = maxP,
-                        savedAt = os.time(),
-                    })
-                else
-                    table.insert(fallback, {
-                        jobId = entry.JobId,
-                        placeId = entry.PlaceId or game.PlaceId,
-                        age = age,
-                        label = "Random",
-                        players = players,
-                        maxPlayers = maxP,
-                        savedAt = os.time(),
-                    })
+
+                -- Theo dõi SV gần nhất với M1/M2 để log chẩn đoán khi 0 SV khớp
+                local d1 = math.min(math.abs(age - CONFIG.ageWindows[1][1]), math.abs(age - CONFIG.ageWindows[1][2]))
+                if not nearM1 or d1 < nearM1.d then nearM1 = { d = d1, age = age, p = players, m = maxP } end
+                if CONFIG.ageWindows[2] then
+                    local d2 = math.min(math.abs(age - CONFIG.ageWindows[2][1]), math.abs(age - CONFIG.ageWindows[2][2]))
+                    if not nearM2 or d2 < nearM2.d then nearM2 = { d = d2, age = age, p = players, m = maxP } end
                 end
+
+                if mIdx then
+                    if Saved.done[entry.JobId] then
+                        skippedDone = skippedDone + 1
+                    elseif Saved.recent[entry.JobId] then
+                        skippedRecent = skippedRecent + 1
+                    else
+                        table.insert(matched, {
+                            jobId = entry.JobId,
+                            placeId = entry.PlaceId or game.PlaceId,
+                            age = age,
+                            winIdx = mIdx,
+                            label = mLabel,
+                            players = players,
+                            maxPlayers = maxP,
+                            savedAt = os.time(),
+                        })
+                    end
+                else
+                    if not Saved.recent[entry.JobId] and not Saved.done[entry.JobId] then
+                        table.insert(fallback, {
+                            jobId = entry.JobId,
+                            placeId = entry.PlaceId or game.PlaceId,
+                            age = age,
+                            label = "Random",
+                            players = players,
+                            maxPlayers = maxP,
+                            savedAt = os.time(),
+                        })
+                    end
+                end
+            end
+        end
+        if #matched == 0 then
+            local extra = {}
+            if skippedRecent > 0 then table.insert(extra, "bỏ qua recent:" .. skippedRecent) end
+            if skippedDone > 0 then table.insert(extra, "bỏ qua done:" .. skippedDone) end
+            if nearM1 then table.insert(extra, string.format("gần M1: %s (%d/%d)", fmtHMS(nearM1.age), nearM1.p, nearM1.m)) end
+            if nearM2 then table.insert(extra, string.format("gần M2: %s (%d/%d)", fmtHMS(nearM2.age), nearM2.p, nearM2.m)) end
+            if #extra > 0 then
+                pushLog("Chẩn đoán: " .. table.concat(extra, " | "))
             end
         end
         -- Ưu tiên SV chưa full trước (>= 2 slot rồi 1 slot), sau đó vẫn giữ SV full để hop/retry
