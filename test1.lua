@@ -23,10 +23,10 @@ local CONFIG = {
     scriptUrl = "https://raw.githubusercontent.com/huyll/Rejoin-/main/test1.lua",
     localScriptName = "hydra_solo.lua",
 
-    -- Chỉ giữ 2 mốc đầu (ít lệch giờ nhất): M1 (4h10-4h20) | M2 (8h20-8h30)
+    -- Chỉ giữ 2 mốc đầu (ít lệch giờ nhất): M1 (4h10-4h25) | M2 (8h20-8h35)
     ageWindows = {
-        { 15000, 15600, "M1 (4h10-4h20)" },
-        { 30000, 30600, "M2 (8h20-8h30)" },
+        { 15000, 15900, "M1 (4h10-4h25)" },
+        { 30000, 30900, "M2 (8h20-8h35)" },
     },
 
     queueTTL = 150,          -- Tự xoá danh sách SV đã lưu sau 2p30 (150s)
@@ -464,39 +464,43 @@ local function scanServers()
                 and not Saved.done[entry.JobId] then
                 local players = entry.PlayerCount or 0
                 local maxP = entry.MaxPlayers or Services.Players.MaxPlayers
-                if players < maxP then
-                    local age = math.max(0, nowServer - entry.CreatedAt)
-                    local mIdx, mLabel = matchHydraWindow(age)
-                    if mIdx then
-                        table.insert(matched, {
-                            jobId = entry.JobId,
-                            placeId = entry.PlaceId or game.PlaceId,
-                            age = age,
-                            winIdx = mIdx,
-                            label = mLabel,
-                            players = players,
-                            maxPlayers = maxP,
-                            savedAt = os.time(),
-                        })
-                    else
-                        table.insert(fallback, {
-                            jobId = entry.JobId,
-                            placeId = entry.PlaceId or game.PlaceId,
-                            age = age,
-                            label = "Random",
-                            players = players,
-                            maxPlayers = maxP,
-                            savedAt = os.time(),
-                        })
-                    end
+                -- Chấp nhận cả SV FULL nếu nằm trong M1/M2 (để thử retry 772)
+                local age = math.max(0, nowServer - entry.CreatedAt)
+                local mIdx, mLabel = matchHydraWindow(age)
+                if mIdx then
+                    table.insert(matched, {
+                        jobId = entry.JobId,
+                        placeId = entry.PlaceId or game.PlaceId,
+                        age = age,
+                        winIdx = mIdx,
+                        label = mLabel,
+                        players = players,
+                        maxPlayers = maxP,
+                        savedAt = os.time(),
+                    })
+                else
+                    table.insert(fallback, {
+                        jobId = entry.JobId,
+                        placeId = entry.PlaceId or game.PlaceId,
+                        age = age,
+                        label = "Random",
+                        players = players,
+                        maxPlayers = maxP,
+                        savedAt = os.time(),
+                    })
                 end
             end
         end
-        -- Ưu tiên SV còn trống >= 2 slot và gần cuối mốc ít hơn (dễ kịp boss)
+        -- Ưu tiên SV chưa full trước (>= 2 slot rồi 1 slot), sau đó vẫn giữ SV full để hop/retry
         table.sort(matched, function(a, b)
-            local aFree = (a.maxPlayers - a.players) >= 2
-            local bFree = (b.maxPlayers - b.players) >= 2
-            if aFree ~= bFree then return aFree end
+            local aSlots = a.maxPlayers - a.players
+            local bSlots = b.maxPlayers - b.players
+            local aOpen = aSlots > 0
+            local bOpen = bSlots > 0
+            if aOpen ~= bOpen then return aOpen end
+            local aFree2 = aSlots >= 2
+            local bFree2 = bSlots >= 2
+            if aFree2 ~= bFree2 then return aFree2 end
             if a.winIdx ~= b.winIdx then return a.winIdx > b.winIdx end
             return a.age < b.age
         end)
