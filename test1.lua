@@ -23,14 +23,10 @@ local CONFIG = {
     scriptUrl = "https://raw.githubusercontent.com/huyll/Rejoin-/main/test1.lua",
     localScriptName = "hydra_solo.lua",
 
-    -- 5 mốc tuổi server Hydra (< 24h), đơn vị: giây
-    -- Mốc 1: ~4h | Mốc 2: ~8h | Mốc 3: ~12h | Mốc 4: ~16h | Mốc 5: ~20h
+    -- Chỉ giữ 2 mốc đầu (ít lệch giờ nhất): M1 (~4h) | M2 (~8h)
     ageWindows = {
         { 14100, 15600, "M1 (3h55-4h20)" },
         { 28200, 30600, "M2 (7h50-8h30)" },
-        { 42600, 45600, "M3 (11h50-12h40)" },
-        { 57000, 60000, "M4 (15h50-16h40)" },
-        { 71400, 74400, "M5 (19h50-20h40)" },
     },
 
     queueTTL = 150,          -- Tự xoá danh sách SV đã lưu sau 2p30 (150s)
@@ -449,7 +445,7 @@ end
 local function scanServers()
     if State.scanning then return false end
     State.scanning = true
-    setStatus("Đang quét danh sách SV (5 mốc Hydra)...")
+    setStatus("Đang quét danh sách SV (2 mốc M1-M2)...")
     pushLog("Bắt đầu quét server...")
 
     local list = fetchGameServerList()
@@ -533,7 +529,7 @@ local function scanServers()
     saveState()
     State.scanning = false
 
-    pushLog(string.format("Quét xong: %d SV | Đúng giờ 5 mốc Hydra: %d SV", total, #matched))
+    pushLog(string.format("Quét xong: %d SV | Đúng giờ M1-M2: %d SV", total, #matched))
     setStatus(string.format("Quét %d SV | Đúng giờ: %d", total, #matched))
     return #matched > 0, fallback
 end
@@ -1000,7 +996,7 @@ do
         return b
     end
 
-    local bHop = makeBtn(72, 32, 0, 1, Color3.fromRGB(34, 130, 82), "AUTO HOP HYDRA (5 MỐC <24H): ON")
+    local bHop = makeBtn(72, 32, 0, 1, Color3.fromRGB(34, 130, 82), "AUTO HOP HYDRA (2 MỐC M1-M2): ON")
     local bFight = makeBtn(110, 30, 0, 1, Color3.fromRGB(165, 50, 58), "AUTO ĐÁNH HYDRA: ON")
     local bHold = makeBtn(146, 30, 0, 1, Color3.fromRGB(158, 118, 42), "Hydra LIVE / <=10p: GIỮ SV CHỜ (ON)")
     local bChest = makeBtn(182, 30, 0, 0.5, Color3.fromRGB(36, 120, 148), "AUTO NHẶT RƯƠNG: ON")
@@ -1059,7 +1055,7 @@ do
     ttlLbl.Parent = body
 
     local function syncBtnColors()
-        bHop.Text = "AUTO HOP HYDRA (5 MỐC <24H): " .. (Saved.toggles.autoHop and "ON" or "OFF")
+        bHop.Text = "AUTO HOP HYDRA (2 MỐC M1-M2): " .. (Saved.toggles.autoHop and "ON" or "OFF")
         bHop.BackgroundColor3 = Saved.toggles.autoHop and Color3.fromRGB(34, 130, 82) or Color3.fromRGB(70, 74, 88)
 
         bFight.Text = "AUTO ĐÁNH HYDRA: " .. (Saved.toggles.autoFight and "ON" or "OFF")
