@@ -19,7 +19,8 @@ local CONFIG = {
     logFile = "HydraSolo/log.txt",
     -- Nếu muốn queue_on_teleport tự tải lại từ link raw/host của bạn, điền URL vào đây:
     -- (nếu để trống, script sẽ thử dùng readfile("hydra_solo.lua") nếu file tồn tại trong workspace executor)
-    scriptUrl = "",
+    -- Tự reload từ raw GitHub khi hop SV (queue_on_teleport)
+    scriptUrl = "https://raw.githubusercontent.com/huyll/Rejoin-/main/test1.lua",
     localScriptName = "hydra_solo.lua",
 
     -- 5 mốc tuổi server Hydra (< 24h), đơn vị: giây
@@ -291,6 +292,25 @@ local function getAgeSeconds()
         return math.max(0, workspace:GetServerTimeNow() - created)
     end
     return nil
+end
+
+local function parseClockSeconds(text)
+    if type(text) ~= "string" then return nil end
+    local s = string.match(text, "^%s*(.-)%s*$") or ""
+    local h, m, sec = string.match(s, "^(%d+):(%d+):(%d+)$")
+    if h then
+        return tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(sec)
+    end
+    local mm, ss = string.match(s, "^(%d+):(%d+)$")
+    if mm then
+        return tonumber(mm) * 60 + tonumber(ss)
+    end
+    return nil
+end
+
+local function getRealSpawnSeconds()
+    local raw = Services.ReplicatedStorage:GetAttribute("SeaMonsterSpawnText")
+    return parseClockSeconds(raw), raw
 end
 
 local function matchHydraWindow(age)
@@ -1090,9 +1110,15 @@ do
 
     function UI.refresh()
         local age = getAgeSeconds()
+        local spawnSec, rawSpawn = getRealSpawnSeconds()
         local hasBoss = findHydraBoss() ~= nil
         local hasChest = findChestModel() ~= nil
-        local hydraText = hasBoss and "ĐANG SỐNG" or (hasChest and "CÓ RƯƠNG" or (isHydraServerHint() and "SẮP RA" or "CHƯA CÓ"))
+        local hydraFlag = Services.ReplicatedStorage:GetAttribute(CONFIG.hydraNextAttribute) == true
+        local hydraText = hasBoss and "ĐANG SỐNG"
+            or (hasChest and "CÓ RƯƠNG"
+            or (hydraFlag and "HYDRA" or "CHƯA CÓ"))
+        local seaText = (hasBoss or hasChest) and "UNLEASHED"
+            or (spawnSec and fmtHMS(spawnSec) or (type(rawSpawn) == "string" and rawSpawn ~= "" and rawSpawn or "--:--"))
         local ageText = age and fmtHMS(age) or "--:--"
         local ttlLeft = 0
         if Saved.queueCreatedAt > 0 then
@@ -1100,8 +1126,8 @@ do
         end
 
         infoLbl.Text = string.format(
-            "Hydra: %s | Tuổi SV: %s\nTrạng thái: %s\nQuét SV: %d | Đúng giờ: %d | Queue: %d\nRương: %d | Hop: %d (QOT:%s)",
-            hydraText, ageText, State.status,
+            "Hydra: %s | Sea: %s | Tuổi: %s\nTrạng thái: %s\nQuét SV: %d | Đúng giờ: %d | Queue: %d\nRương: %d | Hop: %d (QOT:%s)",
+            hydraText, seaText, ageText, State.status,
             Saved.stats.lastScanTotal, Saved.stats.lastScanMatched, #Saved.queue,
             Saved.stats.chests, Saved.stats.hops, State.qotOk and "OK" or "NO"
         )
@@ -1193,12 +1219,11 @@ task.spawn(function()
         end
 
         if not handled then
-            -- 5. Kiểm tra có nên giữ SV hiện tại không (nếu sắp tới mốc Hydra <= 10p hoặc <= 60s)
-            local age = getAgeSeconds()
-            local toNext, nextLabel = secondsToNextWindow(age)
+            -- 5. Chỉ giữ SV nếu thực sự là Hydra VÀ đồng hồ game thật (SeaMonsterSpawnText) <= holdLimit
+            local spawnSec = getRealSpawnSeconds()
             local holdLimit = Saved.toggles.holdChest and CONFIG.holdNearSeconds or CONFIG.defaultStayUnder
-            if isHydraServerHint() and toNext ~= nil and toNext <= holdLimit and not Saved.done[game.JobId] then
-                setStatus(string.format("Giữ SV chờ Hydra (%s, còn %s)", nextLabel or "?", fmtHMS(toNext)))
+            if isHydraServerHint() and spawnSec ~= nil and spawnSec <= holdLimit and not Saved.done[game.JobId] then
+                setStatus(string.format("Giữ SV chờ Hydra (Sea còn %s)", fmtHMS(spawnSec)))
                 task.wait(1)
                 handled = true
             end
