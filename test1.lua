@@ -23,10 +23,10 @@ local CONFIG = {
     scriptUrl = "https://raw.githubusercontent.com/huyll/Rejoin-/main/test1.lua",
     localScriptName = "hydra_solo.lua",
 
-    -- Chỉ giữ 2 mốc đầu (ít lệch giờ nhất): M1 (~4h) | M2 (~8h)
+    -- Chỉ giữ 2 mốc đầu (ít lệch giờ nhất): M1 (4h10-4h20) | M2 (8h20-8h30)
     ageWindows = {
-        { 14100, 15600, "M1 (3h55-4h20)" },
-        { 28200, 30600, "M2 (7h50-8h30)" },
+        { 15000, 15600, "M1 (4h10-4h20)" },
+        { 30000, 30600, "M2 (8h20-8h30)" },
     },
 
     queueTTL = 150,          -- Tự xoá danh sách SV đã lưu sau 2p30 (150s)
