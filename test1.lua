@@ -39,8 +39,8 @@ local CONFIG = {
     holdNearSeconds = 600,   -- Mốc "giữ SV chờ" <= 10p (600s) khi bật toggle giữ SV
     defaultStayUnder = 60,   -- Mặc định nếu sắp vào mốc < 60s thì ở lại
 
-    checkChestWait = 6.5,    -- Thời gian kiểm tra rương Hydra sau khi vào SV
-    rewardWait = 10,         -- Thời gian chờ tăng EXP/Gem/REWARDS sau khi mở rương
+    checkChestWait = 2.0,    -- Kiểm tra nhanh 2s cho SV trống để hop tốc độ cao
+    rewardWait = 8,          -- Thời gian chờ tăng EXP/Gem/REWARDS sau khi mở rương
     afterDeathWait = 90,     -- Sau khi Hydra chết, tối đa chờ 90s rồi hop
     retryFullDelay = 0.5,    -- Delay cố định khi retry SV Full (Error 772)
     teleportTimeout = 25,
@@ -52,8 +52,10 @@ local CONFIG = {
     hydraNextAttribute = "Hydra",
     bossFolder = "SeaMonster",
     bossName = "HydraSeaKing",
+    bossNames = { HydraSeaKing = true, SeaKing = true },
     hydraLastPhase = "Hydra Body",
     hydraIsland = "Sea King Lava",
+    islandPrefix = "Legacy Island",
     minBossMaxHealth = 100000,
 
     -- Combat / Farm
@@ -340,6 +342,11 @@ local function findHydraIsland()
     if not islands then return nil end
     local hydra = islands:FindFirstChild(CONFIG.hydraIsland)
     if hydra then return hydra end
+    for _, item in ipairs(islands:GetChildren()) do
+        if string.sub(item.Name, 1, #CONFIG.islandPrefix) == CONFIG.islandPrefix then
+            return item
+        end
+    end
     return nil
 end
 
@@ -347,10 +354,10 @@ local function findHydraBoss()
     local folder = workspace:FindFirstChild(CONFIG.bossFolder)
     if not folder then return nil end
     for _, m in ipairs(folder:GetChildren()) do
-        if m.Name == CONFIG.bossName then
+        if CONFIG.bossNames[m.Name] then
             local hum = m:FindFirstChildOfClass("Humanoid")
             if hum and hum.MaxHealth >= CONFIG.minBossMaxHealth and (
-                hum.Health > 0 or m:GetAttribute("CustomName") ~= CONFIG.hydraLastPhase
+                hum.Health > 0 or (m.Name == CONFIG.bossName and m:GetAttribute("CustomName") ~= CONFIG.hydraLastPhase)
             ) then
                 return m, hum
             end
@@ -699,6 +706,18 @@ local function tryOpenChestNow(allowEarlyNoChar)
     if not chest then return false end
 
     local _, _, root = getChar()
+    -- Bay sát tới rương trước khi mở để server chấp nhận tương tác
+    if root then
+        local okPos, pos = pcall(function() return chest:GetPivot().Position end)
+        if okPos and typeof(pos) == "Vector3" then
+            pcall(function()
+                root.CFrame = CFrame.new(pos + Vector3.new(0, 4, 0))
+                root.AssemblyLinearVelocity = Vector3.zero
+            end)
+            task.wait(0.15)
+        end
+    end
+
     local openedAny = false
     for _, d in ipairs(chest:GetDescendants()) do
         if (chestTried[d] or 0) < 5 then
@@ -1161,12 +1180,12 @@ end)
 task.spawn(function()
     pushLog("HydraSolo " .. CONFIG.version .. " đã khởi động tại JobId: " .. string.sub(game.JobId, 1, 8))
 
-    -- Thử kiểm tra rương Hydra sớm ngay khi vừa vào SV (kể cả chưa bấm PLAY)
+    -- Kiểm tra nhanh 2s sau khi vào SV (cả Sea King & Hydra); nếu có đảo/rương thì mở ngay
     local checkStart = os.clock()
     while isAlive() and os.clock() - checkStart < CONFIG.checkChestWait do
         if Saved.toggles.autoChest then
             local left = math.max(0, CONFIG.checkChestWait - (os.clock() - checkStart))
-            setStatus(string.format("Kiểm tra rương Hydra sau khi vào SV (%.1fs)...", left))
+            setStatus(string.format("Quét nhanh rương SK/Hydra (%.1fs)...", left))
             if tryOpenChestNow(true) then
                 local rStart = os.clock()
                 while isAlive() and os.clock() - rStart < CONFIG.rewardWait do
@@ -1178,7 +1197,7 @@ task.spawn(function()
             end
         end
         if findHydraBoss() then break end
-        task.wait(0.3)
+        task.wait(0.2)
     end
 
     -- Vòng lặp chính
